@@ -130,7 +130,7 @@ export function QuestionStage({
             alt={question.imageAlt}
             className={cx(
               'max-w-full rounded-card object-contain shadow-pop',
-              reveal || children ? 'max-h-[clamp(5rem,14vh,12rem)]' : hasOptionImages ? 'max-h-[clamp(6rem,18vh,14rem)]' : 'max-h-[clamp(10rem,32vh,26rem)]',
+              reveal || children ? 'max-h-[clamp(5rem,14vh,12rem)]' : hasOptionImages ? 'max-h-[clamp(6rem,18vh,14rem)]' : 'max-h-[clamp(10rem,45vh,26rem)]',
             )}
           />
         </div>
