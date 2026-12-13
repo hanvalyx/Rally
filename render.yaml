@@ -14,7 +14,7 @@ services:
     # ~1 minute to wake up) and its disk is wiped on every sleep/restart/deploy. The BOOTSTRAP_OWNER_*
     # values below recreate your account + the demo quiz each time, but quizzes you build are lost.
     # For real events change this to "starter" and uncomment the disk below so everything is kept.
-    plan: free
+    plan: starter
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
@@ -37,7 +37,7 @@ services:
       - key: BOOTSTRAP_OWNER_NAME
         value: Quiz host
     # Keep accounts, quizzes and images across restarts (paid instance types only — set plan: starter):
-    # disk:
-    #   name: rally-data
-    #   mountPath: /data
-    #   sizeGB: 1
+    disk:
+       name: rally-data
+       mountPath: /data
+       sizeGB: 1
