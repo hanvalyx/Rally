@@ -1,0 +1,43 @@
+# Render Blueprint for Rally — https://render.com/docs/blueprint-spec
+# In Render: New > Blueprint > Connect this repository > type a Blueprint name (e.g. rally) > fill in the
+# values it asks for > Deploy Blueprint. You get a public HTTPS address like https://rally-xxxx.onrender.com
+# that phones on any network can open. Step-by-step guide: docs/DEPLOYMENT.md ("Deploy to Render").
+#
+# Change plan, disk and fixed (value:) settings HERE and push: Render re-applies this file on every push,
+# so edits to them in the dashboard are undone. Secrets marked sync: false are set once in the dashboard.
+services:
+  - type: web
+    name: rally
+    runtime: docker            # builds ./Dockerfile
+    region: singapore          # closest Render region to UTC+8; change if your players are elsewhere
+    # FREE plan: good for trying it out. It sleeps after 15 minutes without visitors (the next visit takes
+    # ~1 minute to wake up) and its disk is wiped on every sleep/restart/deploy. The BOOTSTRAP_OWNER_*
+    # values below recreate your account + the demo quiz each time, but quizzes you build are lost.
+    # For real events change this to "starter" and uncomment the disk below so everything is kept.
+    plan: free
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      # Requests reach the app through Cloudflare and then Render's proxy. TRUST_PROXY=1 is enough for
+      # https detection; the real visitor address for rate limits comes from Cloudflare's
+      # CF-Connecting-IP header (clients can't forge it), so one abusive visitor can't lock out everyone.
+      - key: TRUST_PROXY
+        value: "1"
+      - key: CLIENT_IP_HEADER
+        value: cf-connecting-ip
+      # Anyone on the internet can open your Rally address. With a sign-up code only people you give it
+      # to can create host/editor accounts (players never need an account). Not case-sensitive.
+      - key: SIGNUP_CODE
+        sync: false            # Render asks you to type it when you create the Blueprint
+      # Your own login, recreated (with the demo quiz) whenever the database is empty. Use a NEW password.
+      - key: BOOTSTRAP_OWNER_EMAIL
+        sync: false
+      - key: BOOTSTRAP_OWNER_PASSWORD
+        sync: false
+      - key: BOOTSTRAP_OWNER_NAME
+        value: Quiz host
+    # Keep accounts, quizzes and images across restarts (paid instance types only — set plan: starter):
+    # disk:
+    #   name: rally-data
+    #   mountPath: /data
+    #   sizeGB: 1

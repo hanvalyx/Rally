@@ -1,0 +1,20 @@
+# Keep local state and host-specific files out of the Docker build context (and image layers).
+# Docker does not read .gitignore.
+
+# Host dependencies (platform-specific binaries); the image runs its own `npm ci`.
+node_modules
+
+# Local database, uploads, builds and secrets.
+data
+dist
+.env
+.env.*
+!.env.example
+
+# Scratch / tooling / test output.
+.tmp-*
+.claude
+coverage
+*.log
+.DS_Store
+.git

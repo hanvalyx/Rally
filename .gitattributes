@@ -1,0 +1,6 @@
+# Keep LF everywhere (the server runs .ts directly; avoid CRLF churn on Windows checkouts)
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.gif binary
+*.webp binary
