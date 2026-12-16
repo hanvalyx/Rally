@@ -1,7 +1,7 @@
 /**
  * Internal (server-only) game-engine types. Wire types live in shared/types.ts.
  */
-import type { GamePhase, SessionStatus, SocketError, SocketErrorCode } from '../../shared/types.ts';
+import type { AnswerOutcome, GamePhase, QuestionType, SessionStatus, SocketError, SocketErrorCode } from '../../shared/types.ts';
 
 /** Injectable time source. Every deadline / response time is computed from this clock. */
 export interface Clock {
@@ -24,6 +24,12 @@ export interface PlayerState {
   previousRank: number | null;
   /** Points earned on the most recently locked question. */
   lastPoints: number;
+  /** Consecutive FULLY correct answers up to the most recently locked question (polls skipped). */
+  streak: number;
+  /** Longest streak so far in this game. */
+  bestStreak: number;
+  /** The streak the most recently locked question ended, when it was 2 or more; else 0. */
+  streakLost: number;
   kicked: boolean;
   joinedAt: number;
   /** Live socket ids bound to this player; `connected` = size > 0. */
@@ -52,9 +58,22 @@ export interface AnswerRecord {
   submissionId: string;
   receivedAt: number;
   responseMs: number;
-  /** null for polls */
+  /** null for polls; true only when FULLY correct (multi-select partial credit is false). */
   correct: boolean | null;
+  /**
+   * Credit for the selection, 0–1 (answers.accuracy); null for polls. Answers stored before
+   * partial credit existed have no accuracy column value: derived from is_correct (1 or 0).
+   */
+  accuracy: number | null;
   points: number;
+}
+
+/** How a player's (possibly missing) answer to a question of `type` was judged. */
+export function answerOutcome(type: QuestionType, a: Pick<AnswerRecord, 'correct' | 'accuracy'> | undefined | null): AnswerOutcome {
+  if (!a) return 'no_answer';
+  if (type === 'poll') return 'poll';
+  if (a.correct === true) return 'correct';
+  return (a.accuracy ?? 0) > 0 ? 'partial' : 'incorrect';
 }
 
 /** The mutable `game_sessions` columns, persisted on every transition. */

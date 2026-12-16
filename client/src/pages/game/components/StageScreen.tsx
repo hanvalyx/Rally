@@ -3,18 +3,24 @@
  * designed to be projected directly, and the read-only /display page).
  *
  *   LOBBY          JoinBanner (PIN, QR, address) + roster slot
- *   COUNTDOWN      CountdownSplash (prompt only; options are not sent yet)
+ *   COUNTDOWN      CountdownSplash (prompt + the question's image, if any; options are not sent yet)
  *   QUESTION_OPEN  QuestionStage + TimerRing + answered x / y
  *   PAUSED         the paused phase underneath, dimmed, with a "Paused" overlay
  *   ANSWER_LOCKED  QuestionStage with a "Time's up" notice (transient)
  *   REVEAL         QuestionStage + RevealBars + correct answer panel + explanation
- *   LEADERBOARD    top 10 with movement (+ a join strip for late joiners)
+ *   LEADERBOARD    top 10 with movement and streak flames (3+ in a row) (+ a join strip for late joiners)
  *   FINISHED       Podium (players with points only); nobody scored → "No points scored" + final standings
  *   CANCELLED      "This game was ended"
  *
  * Correct answers only ever come from `view.reveal`, which the server fills in REVEAL+.
  * Every screen is sized against the viewport height (vh / clamp) so it fits a 1080p or
  * 768p projector without scrolling.
+ *
+ * Santa (Christmas theme only; JoinBanner and Podium check useTheme(), which follows the game's
+ * theme here): the lobby banner and the podium have Santa. In Santa mode the host's photo is read
+ * from THIS browser's localStorage (useSantaPhoto) and becomes Santa's face. Host page and /display
+ * opened in the same browser both see it; any other device (and every player's phone) has nothing
+ * stored, so shows Rally's cartoon Santa.
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { PublicQuestion, RevealInfo, StageView } from '../../../../../shared/types.ts';
@@ -31,6 +37,7 @@ import {
   displaySeconds,
 } from '../../../game-ui/index.ts';
 import { cx, ErrorState, formatNumber, formatPin, IconCheck, IconLock, IconPause, IconUsers, Logo, pluralize } from '../../../ui/index.ts';
+import { useSantaPhoto } from '../../../lib/santaPhoto.ts';
 
 export interface StageScreenProps {
   view: StageView;
@@ -59,6 +66,7 @@ function useRingSize(): number {
 
 export function StageScreen({ view, clockOffsetMs, lobbyExtra, pausedActions, endActions, className }: StageScreenProps) {
   const ringSize = useRingSize();
+  const santaPhoto = useSantaPhoto();
   const paused = view.phase === 'PAUSED';
   const underlying = paused ? view.pausedFrom ?? 'QUESTION_OPEN' : view.phase;
   const pausedMs = paused ? view.pausedRemainingMs : null;
@@ -75,6 +83,7 @@ export function StageScreen({ view, clockOffsetMs, lobbyExtra, pausedActions, en
             quizTitle={view.quizTitle}
             playerCount={view.playerCount}
             locked={view.joinLocked}
+            santaPhoto={santaPhoto}
           />
           {lobbyExtra}
         </div>
@@ -90,6 +99,9 @@ export function StageScreen({ view, clockOffsetMs, lobbyExtra, pausedActions, en
             totalQuestions={view.totalQuestions}
             prompt={view.question?.prompt}
             type={view.question?.type}
+            imageUrl={view.question?.imageUrl}
+            imageAlt={view.question?.imageAlt}
+            imageDisplay={view.question?.imageDisplay}
             endsAt={view.countdownEndsAt}
             clockOffsetMs={clockOffsetMs}
             pausedRemainingMs={pausedMs}
@@ -184,7 +196,7 @@ export function StageScreen({ view, clockOffsetMs, lobbyExtra, pausedActions, en
                 Final podium
               </h1>
             </div>
-            <Podium entries={podium} size="stage" className="mt-auto" />
+            <Podium entries={podium} size="stage" santaPhoto={santaPhoto} className="mt-auto" />
             {endActions ? <div className="relative z-10 flex flex-wrap justify-center gap-3">{endActions}</div> : null}
           </section>
         ) : (
@@ -291,6 +303,8 @@ function RevealPanel({ question, reveal, playerCount }: { question: PublicQuesti
               <span className="scoreboard text-[1.5em] leading-none text-white">{formatNumber(reveal.correctCount)}</span> of{' '}
               {pluralize(total, 'player')} got it right
               <span className="text-stage-300"> · {pct}%</span>
+              {/* Multi-select partial credit (players who found some of the answers). */}
+              {(reveal.partialCount ?? 0) > 0 ? <span className="text-stage-300"> · {formatNumber(reveal.partialCount)} partly right</span> : null}
             </p>
           </>
         ) : (
@@ -404,7 +418,8 @@ function announcementFor(view: StageView): string {
       if (!r || !view.question) return 'Answer revealed.';
       if (!view.question.scored) return `Poll closed with ${pluralize(r.answeredCount, 'vote')}.`;
       const names = view.question.options.filter((o) => r.correctOptionIds.includes(o.id)).map((o) => o.text || o.imageAlt).join(', ');
-      return `Answer revealed: ${names}. ${r.correctCount} of ${pluralize(view.playerCount, 'player')} got it right.`;
+      const partly = (r.partialCount ?? 0) > 0 ? ` ${r.partialCount} partly right.` : '';
+      return `Answer revealed: ${names}. ${r.correctCount} of ${pluralize(view.playerCount, 'player')} got it right.${partly}`;
     }
     case 'LEADERBOARD': {
       const top = view.leaderboard?.[0];

@@ -5,13 +5,20 @@
  * controls sit in a separate, collapsible bar at the bottom. Everything renders from the
  * latest HostView pushed by the server; every control is a host:* socket event with an ack
  * (errors surface as toasts). host:attach is re-sent on every (re)connect.
+ *
+ * Sound: this page plays the game's music and effects (useGameAudio, on by default; Sound toggle +
+ * volume in the presenter controls). Browsers allow audio only after a click / key press on the page
+ * (Start game counts). In one browser only one Rally window plays at a time; turn sound on only on the
+ * device connected to the room's speakers.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router';
 import type { HostView, RosterPlayer } from '../../../../shared/types.ts';
 import { loginHref, useAuth } from '../../lib/auth.tsx';
 import { isAckError, useGameConnection, type GameAck, type GameClientError, type HostAction, type OkAck } from '../../lib/gameClient.ts';
-import { ConnectionBanner, StageBackground } from '../../game-ui/index.ts';
+import { useGameTheme } from '../../lib/theme.tsx';
+import { useGameAudio } from '../../audio/useGameAudio.ts';
+import { ConnectionBanner, decorationsForPhase, QuestionImageReservedSpace, StageBackground } from '../../game-ui/index.ts';
 import { Button, ConfirmDialog, copyText, ErrorState, IconArrowLeft, IconMonitor, PageLoader, useToast } from '../../ui/index.ts';
 import { HostControlBar, hostPrimaryAction } from './components/HostControlBar.tsx';
 import { LobbyRoster, RosterDialog } from './components/HostRoster.tsx';
@@ -28,6 +35,30 @@ function readCollapsed(): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Height (px) of the element with this id while `active` (0 otherwise), kept up to date as it
+ * resizes. Used for the sticky presenter bar (HostControlBar's `#host-controls`), which covers the
+ * bottom of the stage: Large / Extra large question pictures give that height back
+ * (QuestionImageReservedSpace) so the answer tiles stay above the bar.
+ */
+function useElementHeight(id: string, active: boolean): number {
+  const [height, setHeight] = useState(0);
+  useEffect(() => {
+    const el = active ? document.getElementById(id) : null;
+    if (!el) {
+      setHeight(0);
+      return;
+    }
+    const read = () => setHeight(Math.round(el.getBoundingClientRect().height));
+    read();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(read);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [id, active]);
+  return height;
 }
 
 export default function HostSessionPage() {
@@ -76,6 +107,12 @@ export default function HostSessionPage() {
     },
   });
   const view = game.view;
+  // This page shows the game's look (chosen at launch), whatever this browser's preference is.
+  useGameTheme(view?.theme);
+  // Music + effects follow the game phase; everything stops when this page closes.
+  const sound = useGameAudio({ view, clockOffsetMs: game.clockOffsetMs, role: 'host' });
+  // The expanded presenter bar is sticky over the bottom of the stage (collapsed: a small corner pill).
+  const controlBarHeight = useElementHeight('host-controls', !!view && !fatal && !collapsed);
 
   const retryAttach = useCallback(() => {
     setAttaching(true);
@@ -248,7 +285,7 @@ export default function HostSessionPage() {
   const resultsLink = `/results/${encodeURIComponent(view.sessionId)}`;
 
   return (
-    <StageBackground className="flex flex-col">
+    <StageBackground decorations={decorationsForPhase(view.phase)} className="flex flex-col">
       <StageTopBar view={view} />
       <main
         id="main"
@@ -256,28 +293,30 @@ export default function HostSessionPage() {
         data-shortcut-scope=""
         className="relative flex flex-1 flex-col px-[clamp(1rem,3vw,3rem)] pb-[clamp(1rem,3vh,2.5rem)] pt-[clamp(0.75rem,2vh,1.75rem)] outline-none"
       >
-        <StageScreen
-          view={view}
-          clockOffsetMs={game.clockOffsetMs}
-          lobbyExtra={
-            <LobbyRoster roster={view.roster} locked={view.joinLocked} onKick={setKickTarget} disabled={offline} headingRef={lobbyHeadingRef} />
-          }
-          pausedActions={
-            <Button variant="primary" size="xl" onClick={() => void runAction('resume')} loading={pending === 'resume'} disabled={offline}>
-              Resume game
-            </Button>
-          }
-          endActions={
-            <>
-              <Button to={resultsLink} variant="primary" size="lg">
-                View full results
+        <QuestionImageReservedSpace value={controlBarHeight}>
+          <StageScreen
+            view={view}
+            clockOffsetMs={game.clockOffsetMs}
+            lobbyExtra={
+              <LobbyRoster roster={view.roster} locked={view.joinLocked} onKick={setKickTarget} disabled={offline} headingRef={lobbyHeadingRef} />
+            }
+            pausedActions={
+              <Button variant="primary" size="xl" onClick={() => void runAction('resume')} loading={pending === 'resume'} disabled={offline}>
+                Resume game
               </Button>
-              <Button to="/dashboard" variant="secondary" size="lg" icon={<IconArrowLeft size={18} />}>
-                My quizzes
-              </Button>
-            </>
-          }
-        />
+            }
+            endActions={
+              <>
+                <Button to={resultsLink} variant="primary" size="lg">
+                  View full results
+                </Button>
+                <Button to="/dashboard" variant="secondary" size="lg" icon={<IconArrowLeft size={18} />}>
+                  My quizzes
+                </Button>
+              </>
+            }
+          />
+        </QuestionImageReservedSpace>
         {attachError ? (
           <div className="mx-auto mt-4 w-full max-w-3xl">
             <ErrorState variant="inline" title="Sync problem" message={attachError} onRetry={retryAttach} retrying={attaching} retryLabel="Resync" />
@@ -301,6 +340,7 @@ export default function HostSessionPage() {
         collapsed={collapsed}
         onCollapsedChange={setCollapsedPersist}
         fullscreen={fullscreen}
+        sound={sound}
       />
 
       <ConnectionBanner

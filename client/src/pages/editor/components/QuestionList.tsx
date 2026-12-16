@@ -232,7 +232,7 @@ const SortableQuestion = memo(function SortableQuestion({
         className={cx(
           'flex flex-col rounded-tile border-2 bg-surface transition-[border-color,box-shadow]',
           selected ? 'border-ink shadow-key' : 'border-line hover:border-line-strong',
-          view.updatedBy && !selected && 'border-cobalt',
+          view.updatedBy && !selected && 'border-info',
           isDragging && 'shadow-pop',
         )}
       >
@@ -243,7 +243,7 @@ const SortableQuestion = memo(function SortableQuestion({
             {...attributes}
             {...listeners}
             aria-label={`Reorder question ${n}`}
-            className="flex w-8 shrink-0 cursor-grab touch-none items-center justify-center rounded-l-[16px] text-ink-subtle hover:bg-paper hover:text-ink active:cursor-grabbing disabled:cursor-not-allowed"
+            className="flex w-8 shrink-0 cursor-grab touch-none items-center justify-center rounded-l-[calc(var(--radius-tile)-2px)] text-ink-subtle hover:bg-paper hover:text-ink active:cursor-grabbing disabled:cursor-not-allowed"
           >
             <IconGrip size={18} />
           </button>
@@ -278,7 +278,7 @@ const SortableQuestion = memo(function SortableQuestion({
                     'truncate text-xs font-semibold',
                     status.tone === 'bad' && 'text-bad',
                     status.tone === 'warn' && 'text-warn',
-                    status.tone === 'info' && 'text-cobalt-strong',
+                    status.tone === 'info' && 'text-info',
                     status.tone === 'muted' && 'text-ink-subtle',
                   )}
                 >

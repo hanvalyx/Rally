@@ -142,6 +142,7 @@ async function setup(questions: SnapshotQuestion[]) {
     quiz,
     sessionId: res.body.sessionId,
     pin: res.body.pin,
+    theme: res.body.theme,
     markClosed() {
       closed = true;
     },
@@ -298,11 +299,12 @@ describe('server restart', () => {
     expect(boot2.app.ctx.games.activeCount()).toBe(1);
 
     host = await attachHost(boot2.baseUrl, g.host.cookie, g.sessionId);
-    expect(host.state.last()!.view).toMatchObject({ phase: 'QUESTION_OPEN', questionIndex: 1, answeredCount: 1, playerCount: 2 });
+    expect(host.state.last()!.view).toMatchObject({ phase: 'QUESTION_OPEN', questionIndex: 1, answeredCount: 1, playerCount: 2, theme: g.theme });
     expect(host.state.last()!.view.roster.every((r) => !r.connected)).toBe(true);
 
     const a = await resume(boot2.baseUrl, g.sessionId, alice);
     expect(a.view.me).toMatchObject({ playerId: alice.playerId, score: aliceQ1, rank: 1 });
+    expect(a.view.theme).toBe(g.theme);
     expect(a.view.myAnswer).toBeNull();
     alice = a.handle;
     const b = await resume(boot2.baseUrl, g.sessionId, bob);
@@ -545,6 +547,9 @@ describe('server restart', () => {
       expect(status(id).status).toBe('active');
       expect(games.get(id)?.phase).toBe('LOBBY');
     }
+    // Rows written without a theme (as before migration 004) restore with the column default.
+    expect(games.get(g.sessionId)?.theme).toBe(g.theme);
+    expect(new Set([waitingLobby, ...otherLobbies.slice(1)].map((id) => games.get(id)?.theme))).toEqual(new Set(['classic']));
     expect(games.activeCount()).toBe(7);
     expect(games.activeForHost(other.userId)).toHaveLength(5);
     // Every restored session of one snapshot shares a single parsed copy.

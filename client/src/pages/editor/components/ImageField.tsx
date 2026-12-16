@@ -16,6 +16,7 @@ import { uploadImage, errorMessage } from '../../../lib/api.ts';
 import { buttonClasses, cx, IconAlert, IconButton, IconImage, IconRefresh, IconTrash, IconX, TextField } from '../../../ui/index.ts';
 import { formatMegabytes, imageFileProblem } from '../editorModel.ts';
 import { loadMaxUploadBytes, UploadTrackerContext, useMaxUploadBytes } from '../uploads.ts';
+import { IconFrame } from './ImageDisplayDialog.tsx';
 
 export interface ImageFieldProps {
   quizId: string;
@@ -30,13 +31,17 @@ export interface ImageFieldProps {
   disabled?: boolean;
   /** id for the alt-text input (lets publish issues jump here). */
   altInputId?: string;
+  /** 'full' only: shows an "Adjust image" button (framing on the big screen / phones) while an image is set. */
+  onAdjust?: () => void;
+  /** 'full' only: one-line summary of the current framing, shown next to the button. */
+  adjustSummary?: string | null;
 }
 
 type Upload = { status: 'idle' } | { status: 'uploading'; progress: number; previewUrl: string } | { status: 'error'; message: string; file: File };
 
 const ACCEPT = ALLOWED_IMAGE_MIME.join(',');
 
-export function ImageField({ quizId, imageKey, imageAlt, onImage, onAlt, label, variant = 'full', disabled, altInputId }: ImageFieldProps) {
+export function ImageField({ quizId, imageKey, imageAlt, onImage, onAlt, label, variant = 'full', disabled, altInputId, onAdjust, adjustSummary }: ImageFieldProps) {
   const [upload, setUpload] = useState<Upload>({ status: 'idle' });
   const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -201,7 +206,7 @@ export function ImageField({ quizId, imageKey, imageAlt, onImage, onAlt, label, 
   // -------------------------------------------------------------------------
   if (compact) {
     return (
-      <div role="group" aria-label={label} className={cx('flex flex-col gap-2 rounded-control', dragging && 'outline-3 outline-dashed outline-cobalt')} {...dropHandlers}>
+      <div role="group" aria-label={label} className={cx('flex flex-col gap-2 rounded-control', dragging && 'outline-3 outline-dashed outline-info')} {...dropHandlers}>
         <p id={`${groupId}-help`} className="sr-only">
           {sizeHint} You can also drop an image here.
         </p>
@@ -244,7 +249,7 @@ export function ImageField({ quizId, imageKey, imageAlt, onImage, onAlt, label, 
         className={cx(
           'relative flex flex-col gap-3 rounded-card border-2 p-4 transition-colors',
           url || uploading ? 'border-line bg-surface' : 'border-dashed border-line-strong bg-paper',
-          dragging && 'border-cobalt bg-cobalt-soft',
+          dragging && 'border-info bg-info-soft',
         )}
       >
         {url || uploading ? (
@@ -260,6 +265,18 @@ export function ImageField({ quizId, imageKey, imageAlt, onImage, onAlt, label, 
               ) : (
                 <>
                   <div className="flex flex-wrap gap-2">
+                    {onAdjust ? (
+                      <button
+                        type="button"
+                        className={buttonClasses({ variant: 'secondary', size: 'sm' })}
+                        onClick={onAdjust}
+                        disabled={disabled}
+                        aria-describedby={adjustSummary ? `${groupId}-framing` : undefined}
+                      >
+                        <IconFrame size={16} />
+                        Adjust image
+                      </button>
+                    ) : null}
                     {fileButton('Replace image')}
                     <button
                       type="button"
@@ -271,6 +288,11 @@ export function ImageField({ quizId, imageKey, imageAlt, onImage, onAlt, label, 
                       Remove
                     </button>
                   </div>
+                  {onAdjust && adjustSummary ? (
+                    <p id={`${groupId}-framing`} className="-mt-1 text-xs text-ink-muted">
+                      {adjustSummary}
+                    </p>
+                  ) : null}
                   {altField}
                 </>
               )}

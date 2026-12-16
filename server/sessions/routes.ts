@@ -10,7 +10,7 @@ import { currentUser } from '../auth/session.ts';
 import { requireQuizCapability } from '../quizzes/permissions.ts';
 import { HttpError, notFound, parseBody, tooMany } from '../lib/http.ts';
 import { clientIp, createRateLimiter } from '../lib/rateLimit.ts';
-import { getSessionRow, type SessionRow } from '../game/repo.ts';
+import { getSessionRow, rowTheme, type SessionRow } from '../game/repo.ts';
 import { buildSessionResults, resultsCsv } from '../game/results.ts';
 import { createSessionSchema, pinSchema } from '../../shared/validation.ts';
 import type { JoinLookup, SessionCreated, SessionListItem } from '../../shared/types.ts';
@@ -29,16 +29,18 @@ interface ListRow {
   player_count: number;
   created_at: number;
   ended_at: number | null;
+  theme: SessionListItem['theme'];
 }
 
 const LIST_SQL = `
   SELECT g.id, g.quiz_id, g.host_id, json_extract(s.content, '$.title') AS quiz_title, g.pin, g.status, g.phase,
          (SELECT COUNT(*) FROM players p WHERE p.session_id = g.id AND p.kicked = 0) AS player_count,
-         g.created_at, g.ended_at
+         g.created_at, g.ended_at, g.theme
   FROM game_sessions g JOIN quiz_snapshots s ON s.id = g.snapshot_id`;
 
 function toListItem(r: ListRow): SessionListItem {
   return {
+    theme: rowTheme(r),
     sessionId: r.id,
     quizId: r.quiz_id,
     quizTitle: r.quiz_title ?? '',
@@ -68,6 +70,8 @@ export function sessionsRouter(ctx: AppContext): Router {
   }
 
   // Create a live session from the latest (or a given) published snapshot.
+  // `theme`: the client sends the host's currently resolved look; without it the server default
+  // applies (config.defaultTheme, 'auto' resolved on the server's date — see GameManager.defaultTheme).
   router.post('/quizzes/:id/sessions', (req, res) => {
     const user = currentUser(req);
     const quizId = String(req.params.id);
@@ -88,7 +92,8 @@ export function sessionsRouter(ctx: AppContext): Router {
     if (snapshot.questions.length === 0) throw new HttpError(422, 'not_published', 'This version has no questions');
 
     const base = origin(req);
-    const created = ctx.games.createSession({ quizId, hostId: user.id, snapshotId: snap.id, snapshot, origin: base });
+    const theme = body.theme ?? ctx.games.defaultTheme();
+    const created = ctx.games.createSession({ quizId, hostId: user.id, snapshotId: snap.id, snapshot, origin: base, theme });
     if (!created.ok) {
       if (created.reason === 'host_limit') {
         throw new HttpError(
@@ -105,6 +110,7 @@ export function sessionsRouter(ctx: AppContext): Router {
     const { session } = created;
 
     const body201: SessionCreated = {
+      theme: session.theme,
       sessionId: session.id,
       pin: session.pin,
       hostUrl: `${base}/host/session/${session.id}`,
@@ -174,7 +180,7 @@ export function sessionsRouter(ctx: AppContext): Router {
     if (session === 'rate_limited') throw tooMany('Too many attempts — wait a minute and try again');
     if (session === 'not_found') throw notFound('No game is running with that PIN');
     const { joinable, reason } = session.joinability();
-    const lookup: JoinLookup = { sessionId: session.id, quizTitle: session.snapshot.title, phase: session.phase, joinable };
+    const lookup: JoinLookup = { theme: session.theme, sessionId: session.id, quizTitle: session.snapshot.title, phase: session.phase, joinable };
     if (reason) lookup.reason = reason;
     res.json(lookup);
   });

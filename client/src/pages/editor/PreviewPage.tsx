@@ -116,7 +116,7 @@ export default function PreviewPage() {
     const pub = toPublicQuestion(current.id, content, index, total, 'Untitled question');
     const correct = correctOptionIds(content);
     const reveal: RevealInfo | null = showCorrect
-      ? { correctOptionIds: correct, explanation: content.explanation, counts: {}, answeredCount: 0, correctCount: 0 }
+      ? { correctOptionIds: correct, explanation: content.explanation, counts: {}, answeredCount: 0, correctCount: 0, partialCount: 0 }
       : null;
     return { pub, correct, reveal, issues: issuesFor(current.id, content).length };
   }, [current, index, total, showCorrect]);

@@ -29,6 +29,7 @@ function question(type: QuestionType, i: number, extra: Partial<Question> = {}):
   return {
     id: `q${i}-xxxxxxxx`,
     ...defaultQuestionFields(type),
+    imageDisplay: null,
     revision: 1,
     position: i,
     updatedAt: Date.now(),
@@ -144,7 +145,7 @@ describe('authoring components render', () => {
     const pub = toPublicQuestion(q.id, contentOf(q), 0, 5);
     const html = render(
       <>
-        <ProjectorPreview question={pub} reveal={{ correctOptionIds: [q.options[0].id], explanation: 'Because maths', counts: {}, answeredCount: 0, correctCount: 0 }} label="Big screen" />
+        <ProjectorPreview question={pub} reveal={{ correctOptionIds: [q.options[0].id], explanation: 'Because maths', counts: {}, answeredCount: 0, correctCount: 0, partialCount: 0 }} label="Big screen" />
         <PhonePreview question={pub} correctIds={[q.options[0].id]} showCorrect selected={[q.options[1].id]} onSelect={noop} />
       </>,
     );

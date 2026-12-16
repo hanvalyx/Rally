@@ -39,6 +39,8 @@ export async function startTestServer(overrides: Partial<AppConfig> = {}): Promi
     cookieSecure: false,
     signupCode: '',
     clientIpHeader: '',
+    // The production default; pinned so a DEFAULT_THEME in the developer's shell cannot change results.
+    defaultTheme: 'auto',
     port: 0,
     ...overrides,
   });

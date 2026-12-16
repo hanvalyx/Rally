@@ -3,10 +3,15 @@
  * Rank (with "Tied" when shared), nickname, points from the last question, movement
  * since the previous question (▲/▼ + screen-reader text), and the cumulative score.
  * Optionally highlights one player ("You").
+ * Answer streaks: a small flame badge with the count next to the nickname for 3+ fully correct
+ * answers in a row ("3 in a row" for screen readers). It sits inside the nickname cell (which
+ * truncates), so rows keep their height and ten still fit a projector.
  */
+import type { SVGProps } from 'react';
 import type { LeaderboardEntry } from '../../../shared/types.ts';
 import { cx } from '../ui/cx.ts';
 import { formatNumber } from '../ui/format.ts';
+import { BADGE_STREAK } from './feedback.ts';
 
 export interface LeaderboardListProps {
   entries: readonly LeaderboardEntry[];
@@ -16,6 +21,8 @@ export interface LeaderboardListProps {
   showLastPoints?: boolean;
   /** Show ▲▼ movement (default true). */
   showMovement?: boolean;
+  /** Flame badge for streaks of 3+ fully correct answers (default: projector rows only). */
+  showStreak?: boolean;
   /** Only render the first N entries. */
   limit?: number;
   /** 'stage' projector rows (default), 'phone' medium rows, 'compact' dense host table. */
@@ -96,6 +103,7 @@ export function LeaderboardList({
   highlightPlayerId,
   showLastPoints = true,
   showMovement = true,
+  showStreak,
   limit,
   size = 'stage',
   label = 'Leaderboard',
@@ -105,6 +113,7 @@ export function LeaderboardList({
 }: LeaderboardListProps) {
   const rows = limit ? entries.slice(0, limit) : entries;
   const sz = SIZE[size];
+  const streaks = showStreak ?? size === 'stage';
   const rankCounts = new Map<number, number>();
   for (const e of entries) rankCounts.set(e.rank, (rankCounts.get(e.rank) ?? 0) + 1);
 
@@ -146,6 +155,7 @@ export function LeaderboardList({
               {me ? (
                 <span className="shrink-0 rounded-full bg-ink px-2 py-0.5 text-[0.65em] font-bold text-flare">You</span>
               ) : null}
+              {streaks && (e.streak ?? 0) >= BADGE_STREAK ? <StreakBadge count={e.streak} onHighlight={me} /> : null}
             </span>
 
             {/* Last question points */}
@@ -176,6 +186,40 @@ export function LeaderboardList({
         );
       })}
     </ol>
+  );
+}
+
+/** Flame (answer streak) icon on a 24×24 grid, currentColor. Decorative. */
+export function IconFlame({ size = 20, ...rest }: Omit<SVGProps<SVGSVGElement>, 'children'> & { size?: number | string }) {
+  return (
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width={size} height={size} aria-hidden="true" focusable="false" {...rest}>
+      <path
+        fill="currentColor"
+        d="M12.6 2.2c.5 3.1-1.7 4.8-3.2 6.8-1.3 1.7-2.4 3.4-2.4 5.6A5.1 5.1 0 0 0 12 20.4a5.1 5.1 0 0 0 5-5.4c-.1-2.3-1.2-3.8-2.2-5-.3 1.4-1 2.3-2 2.7.6-3.2-.1-6.8-.2-10.5z"
+      />
+      <path
+        fill="currentColor"
+        opacity="0.45"
+        d="M12 20.4c-1.6 0-2.8-1.1-2.8-2.7 0-1.5 1.1-2.3 2-3.4.3.9.9 1.4 1.6 1.6.2-.8.5-1.5 1.1-2.1.6 1 .9 2 .9 3 0 2.1-1.2 3.6-2.8 3.6z"
+      />
+    </svg>
+  );
+}
+
+/** Streak chip: SVG flame + count, sized in em so it follows the row's text size. */
+export function StreakBadge({ count, onHighlight = false, className }: { count: number; onHighlight?: boolean; className?: string }) {
+  return (
+    <span
+      className={cx(
+        'inline-flex shrink-0 items-center gap-[0.15em] rounded-full px-[0.45em] py-[0.12em] text-[0.62em] font-bold leading-none tabular-nums',
+        onHighlight ? 'bg-ink text-flare' : 'bg-white/10 text-flare',
+        className,
+      )}
+    >
+      <IconFlame size="1.15em" />
+      <span aria-hidden="true">{count}</span>
+      <span className="sr-only">{`, ${count} in a row`}</span>
+    </span>
   );
 }
 

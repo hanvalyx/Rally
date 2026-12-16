@@ -2,19 +2,34 @@
  * Phone screens for a joined player, one per phase of the PlayerView. Purely
  * presentational: JoinPage owns the socket, answer submission and announcements.
  * Every screen is a flex column meant to fill the space under the PlayerStatusBar.
+ *
+ * Personal feedback (game-ui/feedback.ts) is shown only after a question: REVEAL (outcome incl.
+ * partial credit, points, streak), LEADERBOARD (rank change, chase / lead, encouragement) and
+ * FINISHED (one extra line). The question and countdown screens never show it.
  */
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { PlayerView, PublicOption, PublicQuestion } from '../../../../../shared/types.ts';
 import {
   CountdownSplash,
+  finishedMessage,
+  IconFlame,
+  leaderboardFeedback,
   LeaderboardList,
   movementOf,
+  outcomeOf,
+  outcomeSummary,
   PhoneAnswerButton,
   PhoneAnswerGrid,
   Podium,
   QUESTION_TYPE_HINTS,
+  QuestionImage,
+  revealFeedback,
   TimerBar,
   TimerRing,
+  type FeedbackIcon,
+  type FeedbackMessage,
+  type FeedbackTone,
+  type Movement,
 } from '../../../game-ui/index.ts';
 import {
   Avatar,
@@ -37,6 +52,132 @@ import {
   Spinner,
 } from '../../../ui/index.ts';
 import { OptionChip } from './OptionChip.tsx';
+
+// ---------------------------------------------------------------------------
+// Feedback lines (streak, rank change, chase / lead, encouragement)
+// ---------------------------------------------------------------------------
+
+function StrokeIcon({ size = 22, children }: { size?: number; children: ReactNode }) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      {children}
+    </svg>
+  );
+}
+
+/** Half-filled circle: "partly right". */
+function IconPartial({ size = 48 }: { size?: number }) {
+  return (
+    <StrokeIcon size={size}>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 3.5a8.5 8.5 0 0 0 0 17z" fill="currentColor" stroke="none" />
+    </StrokeIcon>
+  );
+}
+
+/** SVG icon for a feedback line (no emoji). */
+function FeedbackGlyph({ icon, size = 22 }: { icon: FeedbackIcon; size?: number }) {
+  switch (icon) {
+    case 'flame':
+      return <IconFlame size={size} />;
+    case 'flame-out':
+      return <IconFlame size={size} className="opacity-60" />;
+    case 'up':
+      return (
+        <StrokeIcon size={size}>
+          <path d="M12 19V5M5.5 11.5L12 5l6.5 6.5" />
+        </StrokeIcon>
+      );
+    case 'down':
+      return (
+        <StrokeIcon size={size}>
+          <path d="M12 5v14M5.5 12.5L12 19l6.5-6.5" />
+        </StrokeIcon>
+      );
+    case 'hold':
+      return (
+        <StrokeIcon size={size}>
+          <path d="M5 9.5h14M5 14.5h14" />
+        </StrokeIcon>
+      );
+    case 'target':
+      return (
+        <StrokeIcon size={size}>
+          <circle cx="12" cy="12" r="8.5" />
+          <circle cx="12" cy="12" r="4.5" />
+          <circle cx="12" cy="12" r="1" fill="currentColor" />
+        </StrokeIcon>
+      );
+    case 'crown':
+      return (
+        <StrokeIcon size={size}>
+          <path d="M4.5 16.5L3.5 7.5l5 3.5L12 5l3.5 6 5-3.5-1 9z" />
+          <path d="M5 19.5h14" />
+        </StrokeIcon>
+      );
+    case 'trophy':
+      return <IconTrophy size={size} />;
+    default:
+      return <IconSparkle size={size} />;
+  }
+}
+
+const FEEDBACK_TONE: Record<FeedbackTone, { row: string; badge: string; pill: string }> = {
+  good: { row: 'bg-good-bright/10 ring-good-bright/30', badge: 'bg-good-bright text-ink', pill: 'bg-good-bright/15 text-good-bright' },
+  bad: { row: 'bg-bad-bright/10 ring-bad-bright/30', badge: 'bg-bad-bright text-ink', pill: 'bg-bad-bright/15 text-bad-bright' },
+  flare: { row: 'bg-flare/10 ring-flare/30', badge: 'bg-flare text-ink', pill: 'bg-flare/15 text-flare' },
+  neutral: { row: 'bg-white/[0.07] ring-white/10', badge: 'bg-stage-700 text-stage-100', pill: 'bg-white/10 text-stage-100' },
+};
+
+function FeedbackList({ messages, label, className }: { messages: readonly FeedbackMessage[]; label: string; className?: string }) {
+  if (messages.length === 0) return null;
+  return (
+    <ul aria-label={label} className={cx('flex flex-col gap-2', className)}>
+      {messages.map((m) => (
+        <li
+          key={m.kind}
+          data-feedback={m.kind}
+          className={cx('flex items-center gap-3 rounded-tile px-3 py-2.5 text-left text-base font-bold leading-snug text-white ring-1 motion-safe:animate-slide-up', FEEDBACK_TONE[m.tone].row)}
+        >
+          <span className={cx('grid h-9 w-9 shrink-0 place-items-center rounded-full', FEEDBACK_TONE[m.tone].badge)}>
+            <FeedbackGlyph icon={m.icon} size={20} />
+          </span>
+          <span className="min-w-0">{m.text}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * Polite live region for the feedback headline. Filled shortly after the screen mounts (a region
+ * that appears together with its text is often not read out), after the page's own result
+ * announcement.
+ */
+function FeedbackAnnouncer({ text }: { text: string }) {
+  const [said, setSaid] = useState('');
+  useEffect(() => {
+    const t = window.setTimeout(() => setSaid(text), 400);
+    return () => window.clearTimeout(t);
+  }, [text]);
+  return (
+    <p aria-live="polite" className="sr-only">
+      {said}
+    </p>
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Shared bits
@@ -124,6 +265,9 @@ export function CountdownScreen({ view, clockOffsetMs }: { view: PlayerView; clo
         totalQuestions={view.totalQuestions}
         prompt={view.question?.prompt}
         type={view.question?.type}
+        imageUrl={view.question?.imageUrl}
+        imageAlt={view.question?.imageAlt}
+        imageDisplay={view.question?.imageDisplay}
         endsAt={view.countdownEndsAt}
         clockOffsetMs={clockOffsetMs}
         className="flex-1"
@@ -202,7 +346,14 @@ export function AnswerScreen({ question, deadline, clockOffsetMs, selection, onS
         <TimerRing deadline={deadline} durationMs={question.durationSec * 1000} clockOffsetMs={clockOffsetMs} size={64} />
       </div>
       {question.imageUrl ? (
-        <img src={question.imageUrl} alt={question.imageAlt} className="max-h-28 self-center rounded-xl object-contain" />
+        <QuestionImage
+          src={question.imageUrl}
+          alt={question.imageAlt}
+          display={question.imageDisplay}
+          variant="phone"
+          context="question"
+          className="self-center"
+        />
       ) : null}
       {problem ? (
         <p role="alert" className="flex items-start gap-2 rounded-control bg-bad-bright/10 px-3 py-2 text-sm font-semibold text-bad-bright ring-1 ring-bad-bright/40">
@@ -310,14 +461,14 @@ export function TimesUpScreen({ answered }: { answered: boolean }) {
 // REVEAL
 // ---------------------------------------------------------------------------
 
-export type RevealKind = 'correct' | 'incorrect' | 'none' | 'poll';
+/** 'partial' = multi-select partial credit (some correct picks, fewer points). */
+export type RevealKind = 'correct' | 'partial' | 'incorrect' | 'none' | 'poll';
 
 export function revealKind(view: PlayerView): RevealKind | null {
   const r = view.result;
   if (!r) return null;
-  if (r.correct === null || view.question?.scored === false) return 'poll';
-  if (!r.answered) return 'none';
-  return r.correct ? 'correct' : 'incorrect';
+  const outcome = outcomeOf(r, view.question?.scored !== false);
+  return outcome === 'no_answer' ? 'none' : outcome;
 }
 
 export function RevealScreen({ view }: { view: PlayerView }) {
@@ -330,29 +481,41 @@ export function RevealScreen({ view }: { view: PlayerView }) {
   const correct = optionsById(q, r.correctOptionIds);
   const mine = optionsById(q, view.myAnswer?.optionIds ?? []);
   const correctSet = new Set(r.correctOptionIds);
+  const summary = outcomeSummary(r, q?.scored !== false);
+  const streak = revealFeedback(view);
 
   const look = {
-    correct: { box: 'bg-good-bright text-ink', icon: <IconCheck size={48} strokeWidth={3} />, title: 'Correct!' },
-    incorrect: { box: 'bg-bad-bright text-ink', icon: <IconX size={48} strokeWidth={3} />, title: 'Not quite' },
-    none: { box: 'bg-stage-700 text-white', icon: <IconClock size={44} />, title: 'No answer' },
-    poll: { box: 'bg-flare text-ink', icon: <IconSparkle size={44} />, title: 'Thanks for voting!' },
+    correct: { box: 'bg-good-bright text-ink', icon: <IconCheck size={48} strokeWidth={3} /> },
+    partial: { box: 'bg-flare text-ink', icon: <IconPartial size={48} /> },
+    incorrect: { box: 'bg-bad-bright text-ink', icon: <IconX size={48} strokeWidth={3} /> },
+    none: { box: 'bg-stage-700 text-white', icon: <IconClock size={44} /> },
+    poll: { box: 'bg-flare text-ink', icon: <IconSparkle size={44} /> },
   }[kind];
 
   return (
     <div className="flex flex-1 flex-col gap-5 px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-5">
       <div className={cx('flex flex-col items-center gap-2 rounded-sheet px-6 py-7 text-center motion-safe:animate-pop-in', look.box)}>
         <span aria-hidden="true">{look.icon}</span>
-        <h1 className="type-display font-extrabold text-[2.75rem] leading-none">{look.title}</h1>
+        <h1 className="type-display font-extrabold text-[2.75rem] leading-none">{summary.title}</h1>
         {kind === 'poll' ? (
-          <p className="text-base font-semibold">Polls have no right answer and no points.</p>
+          <p className="text-base font-semibold">{summary.detail}</p>
         ) : (
           <p className="flex items-baseline gap-2 font-semibold">
             <span className="scoreboard text-[2.5rem] leading-none">+{formatNumber(r.pointsAwarded)}</span>
             <span>points</span>
           </p>
         )}
-        {kind === 'none' ? <p className="text-base font-medium text-stage-100">Time ran out before you answered.</p> : null}
+        {kind === 'none' ? <p className="text-base font-medium text-stage-100">{summary.detail}</p> : null}
+        {/* Multi-select detail: "1 of 2 correct · 1 wrong pick", "You found all 3 correct answers". */}
+        {kind !== 'none' && kind !== 'poll' && summary.detail ? <p className="text-base font-semibold">{summary.detail}</p> : null}
       </div>
+
+      {streak.length > 0 ? (
+        <>
+          <FeedbackList messages={streak} label="Your streak" />
+          <FeedbackAnnouncer text={streak.map((m) => m.text).join(' ')} />
+        </>
+      ) : null}
 
       {kind !== 'poll' && correct.length > 0 && kind !== 'correct' ? (
         <section aria-labelledby="reveal-correct" className="flex flex-col gap-2">
@@ -404,6 +567,11 @@ export function LeaderboardScreen({ view }: { view: PlayerView }) {
   const gained = view.result?.pointsAwarded ?? 0;
   // Everyone on 0 points shares rank 1 (e.g. after a poll): don't call that "1st".
   const placed = me.rank !== null && me.score > 0;
+  // Feedback from the server's facts; without them (older server) the plain movement pill.
+  const fb = leaderboardFeedback(view);
+  const rankLine = placed ? (fb.rank ?? (view.feedback ? null : m ? movementMessage(m) : null)) : null;
+  const lines = [fb.standing, fb.encouragement].filter((x): x is FeedbackMessage => x !== null);
+  const headline = [fb.rank?.text, fb.standing?.text].filter(Boolean).join(' ');
 
   return (
     <div className="flex flex-1 flex-col gap-5 px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-5">
@@ -414,12 +582,14 @@ export function LeaderboardScreen({ view }: { view: PlayerView }) {
         <h1 className="type-display font-extrabold text-[2.75rem] leading-none text-white">
           {placed && me.rank !== null ? `You're ${formatOrdinal(me.rank)}` : 'Leaderboard'}
         </h1>
-        {m && placed ? <MovementPill kind={m.kind} places={m.places} /> : null}
+        {rankLine ? <MovementPill message={rankLine} /> : null}
         <p className="text-lg text-stage-200">
           <span className="scoreboard text-2xl text-white">{formatNumber(me.score)}</span> points
           {gained > 0 ? <span className="text-good-bright"> · +{formatNumber(gained)} this round</span> : null}
         </p>
       </div>
+      <FeedbackList messages={lines} label="How you're doing" />
+      {headline ? <FeedbackAnnouncer text={headline} /> : null}
       <LeaderboardList entries={top} highlightPlayerId={me.playerId} size="phone" label="Top 5" emptyMessage="No scores yet" />
       {!inTop && me.rank !== null ? (
         <p className="flex items-center justify-between rounded-tile bg-flare px-4 py-3 font-semibold text-ink">
@@ -441,21 +611,26 @@ export function LeaderboardScreen({ view }: { view: PlayerView }) {
   );
 }
 
-function MovementPill({ kind, places }: { kind: 'up' | 'down' | 'same' | 'new'; places: number }) {
-  const text =
-    kind === 'up'
-      ? `Up ${pluralize(places, 'place')}`
-      : kind === 'down'
-        ? `Down ${pluralize(places, 'place')}`
-        : kind === 'new'
-          ? 'On the board!'
-          : 'Holding steady';
-  const tone =
-    kind === 'up' ? 'bg-good-bright/15 text-good-bright' : kind === 'down' ? 'bg-bad-bright/15 text-bad-bright' : 'bg-white/10 text-stage-100';
+/** Plain movement line for views without feedback facts. */
+function movementMessage({ kind, places }: Movement): FeedbackMessage {
+  switch (kind) {
+    case 'up':
+      return { kind: 'rank', text: `Up ${pluralize(places, 'place')}`, icon: 'up', tone: 'good' };
+    case 'down':
+      return { kind: 'rank', text: `Down ${pluralize(places, 'place')}`, icon: 'down', tone: 'bad' };
+    case 'new':
+      return { kind: 'rank', text: 'On the board!', icon: 'sparkle', tone: 'neutral' };
+    default:
+      return { kind: 'rank', text: 'Holding steady', icon: 'hold', tone: 'neutral' };
+  }
+}
+
+/** Rank change under "You're 3rd": "You climbed 2 places!", "You dropped 1 place.", "Holding strong at 2nd place!" */
+function MovementPill({ message }: { message: FeedbackMessage }) {
   return (
-    <p className={cx('inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-bold', tone)}>
-      <span aria-hidden="true">{kind === 'up' ? '▲' : kind === 'down' ? '▼' : kind === 'new' ? '★' : '–'}</span>
-      {text}
+    <p data-feedback={message.kind} className={cx('inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-base font-bold', FEEDBACK_TONE[message.tone].pill)}>
+      <FeedbackGlyph icon={message.icon} size={18} />
+      {message.text}
     </p>
   );
 }
@@ -471,6 +646,7 @@ export function FinishedScreen({ view }: { view: PlayerView }) {
   const podium = (view.leaderboardTop ?? []).filter((e) => e.rank <= 3 && e.score > 0);
   const scored = me.score > 0;
   const won = scored && me.rank === 1;
+  const extra = finishedMessage(view);
   return (
     <div className="flex flex-1 flex-col items-center gap-4 px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-6 text-center">
       <p className="relative z-10 text-sm font-bold text-flare">{view.quizTitle}</p>
@@ -490,6 +666,7 @@ export function FinishedScreen({ view }: { view: PlayerView }) {
       <p className="relative z-10 text-lg text-stage-200">
         <span className="scoreboard text-[2.25rem] leading-none text-white">{formatNumber(me.score)}</span> points
       </p>
+      {extra ? <FeedbackList messages={[extra]} label="Your game" className="relative z-10 w-full max-w-sm" /> : null}
       {podium.length > 0 ? <Podium entries={podium} highlightPlayerId={me.playerId} size="phone" className="mt-2" /> : null}
       <div className="relative z-10 mt-auto flex w-full max-w-sm flex-col gap-3 pt-4">
         <Button to="/join" variant="secondary" size="lg" fullWidth>

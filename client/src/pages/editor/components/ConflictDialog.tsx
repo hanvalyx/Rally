@@ -6,7 +6,7 @@
 import type { Question } from '../../../../../shared/types.ts';
 import { QUESTION_TYPE_LABELS, optionStyle } from '../../../game-ui/index.ts';
 import { Button, Dialog, IconCheck } from '../../../ui/index.ts';
-import { contentOf, formatDuration, pointsLabel, type QuestionContent } from '../editorModel.ts';
+import { contentOf, describeImageDisplay, formatDuration, pointsLabel, type QuestionContent } from '../editorModel.ts';
 
 export interface ConflictDialogProps {
   open: boolean;
@@ -41,6 +41,9 @@ function diffRows(theirs: QuestionContent, mine: QuestionContent): Row[] {
   add('Question', theirs.prompt || '(empty)', mine.prompt || '(empty)');
   add('Image', theirs.imageKey ? 'Has an image' : 'No image', mine.imageKey ? 'Has an image' : 'No image');
   add('Image description', theirs.imageAlt || '(none)', mine.imageAlt || '(none)');
+  if (theirs.imageKey || mine.imageKey) {
+    add('Image framing', describeImageDisplay(theirs.imageKey ? theirs.imageDisplay : null), describeImageDisplay(mine.imageKey ? mine.imageDisplay : null));
+  }
   add('Time limit', formatDuration(theirs.durationSec), formatDuration(mine.durationSec));
   add('Points', pointsLabel(theirs.points), pointsLabel(mine.points));
   add('Answers', optionsSummary(theirs), optionsSummary(mine));

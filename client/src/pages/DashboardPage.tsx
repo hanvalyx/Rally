@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import type { QuizDraft, QuizRole, QuizSummary, SessionCreated, SessionListItem, SessionStatus, ValidationIssue } from '../../../shared/types.ts';
 import { ApiError, apiDelete, apiGet, apiPost, errorMessage } from '../lib/api.ts';
+import { useTheme } from '../lib/theme.tsx';
 import { AppShell, PageHeader } from '../ui/AppShell.tsx';
 import { Badge } from '../ui/Badge.tsx';
 import { Button } from '../ui/Button.tsx';
@@ -82,6 +83,7 @@ function hostPath(created: SessionCreated): string {
 export default function DashboardPage() {
   const navigate = useNavigate();
   const toast = useToast();
+  const { theme } = useTheme();
   const [quizzes, setQuizzes] = useState<Load<QuizSummary[]>>({ status: 'loading' });
   const [sessions, setSessions] = useState<Load<SessionListItem[]>>({ status: 'loading' });
   const [launchingId, setLaunchingId] = useState<string | null>(null);
@@ -155,7 +157,8 @@ export default function DashboardPage() {
       }
       // Reflect the fresh status right away in case launching fails below.
       setQuizzes((s) => (s.status === 'ready' ? { status: 'ready', data: s.data.map((q) => (q.id === quiz.id ? card : q)) } : s));
-      const created = await apiPost<SessionCreated>(`/api/quizzes/${encodeURIComponent(quiz.id)}/sessions`, {});
+      // The game keeps the look the host sees right now; every player and the projector follow it.
+      const created = await apiPost<SessionCreated>(`/api/quizzes/${encodeURIComponent(quiz.id)}/sessions`, { theme });
       navigate(hostPath(created));
     } catch (err) {
       setLaunchingId(null);

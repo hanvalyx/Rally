@@ -5,27 +5,30 @@
  *   collaborator registers, previews + redeems it → collaborator uploads images and adds an
  *   image question (prompt image + an image on every option) while the owner's editor socket
  *   receives the live broadcast → owner publishes → owner launches a session → players join by
- *   PIN → every question: answers with varied timing/correctness → reveal → leaderboard
- *   (ranks + movement checked against an independent computation) → final podium →
- *   results + CSV.
+ *   PIN → every question: answers with varied timing/correctness (incl. multi-select partial
+ *   credit) → reveal → leaderboard (points, ranks, movement, streaks and each phone's feedback
+ *   checked against an independent computation) → final podium → results + CSV.
  *
  * Every step asserts its outcome and throws a CheckError on any mismatch. Shared by
  * `npm run demo` (5 players) and tests/flow.test.ts (3 players).
  */
 import { randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io-client';
-import { buildLeaderboard, computePoints, isAnswerCorrect } from '../../shared/scoring.ts';
+import { buildLeaderboard, scoreAnswer } from '../../shared/scoring.ts';
 import type {
   AnswerAck,
+  AnswerOutcome,
   DisplayView,
   EditorPresence,
   GameView,
   HostView,
+  ImageDisplay,
   InviteCreated,
   InvitePreview,
   JoinLookup,
   LeaderboardEntry,
   MediaUploadResult,
+  PlayerFeedback,
   PlayerJoinOk,
   PlayerView,
   Question,
@@ -61,10 +64,15 @@ export interface FlowQuestion {
   durationSec: number;
   points: number;
   explanation: string;
+  /** Image framing for the image question (big screen + phones); omitted = original look. */
+  imageDisplay?: ImageDisplay;
 }
 
-/** What a player does on one question: answer correctly / wrongly, skip, or pick option #n (polls). */
-export type Pick = 'correct' | 'wrong' | 'skip' | number;
+/**
+ * What a player does on one question: answer correctly / wrongly (only wrong options), give a
+ * partially correct multi-select answer, skip, or pick option #n (polls).
+ */
+export type Pick = 'correct' | 'wrong' | 'partial' | 'skip' | number;
 
 export interface FlowPlayer {
   nickname: string;
@@ -92,13 +100,18 @@ export interface QuestionOutcome {
   type: QuestionType;
   prompt: string;
   answered: number;
+  /** Fully correct answers. */
   correct: number;
+  /** Multi-select answers that earned partial credit. */
+  partial: number;
   closedBy: 'auto' | 'host';
   correctOptionIds: string[];
   /** nickname -> points awarded on this question */
   points: Record<string, number>;
-  /** Nicknames whose answer was correct (always empty for polls). */
+  /** Nicknames whose answer was fully correct (always empty for polls). */
   correctNicknames: string[];
+  /** Nicknames whose answer earned partial credit. */
+  partialNicknames: string[];
   standings: LeaderboardEntry[];
 }
 
@@ -126,6 +139,8 @@ interface PublishedQuestion {
   id: string;
   type: QuestionType;
   prompt: string;
+  imageKey: string | null;
+  imageDisplay: ImageDisplay | null;
   points: number;
   durationSec: number;
   explanation: string;
@@ -161,12 +176,21 @@ function expectOk<T>(ack: T | SocketError, what: string): T {
 const sorted = (ids: readonly string[]) => [...ids].sort();
 const sameSet = (a: readonly string[], b: readonly string[]) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
 
+/** JSON with object keys sorted, for order-independent deep comparison. */
+function canonical(value: unknown): string {
+  const sortKeys = (v: unknown): unknown =>
+    Array.isArray(v) ? v.map(sortKeys) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, sortKeys(x)])) : v;
+  return JSON.stringify(sortKeys(value));
+}
+
 function toPublished(q: Question, index: number): PublishedQuestion {
   return {
     index,
     id: q.id,
     type: q.type,
     prompt: q.prompt,
+    imageKey: q.imageKey,
+    imageDisplay: q.imageDisplay ?? null,
     points: q.points,
     durationSec: q.durationSec,
     explanation: q.explanation,
@@ -182,8 +206,14 @@ function selectionFor(q: PublishedQuestion, pick: Pick): string[] | null {
   if (q.type === 'poll') return [q.options[0].id]; // polls have no right/wrong
   if (pick === 'correct') return q.type === 'multi' ? [...q.correctIds] : [q.correctIds[0]];
   const incorrect = q.options.filter((o) => !o.isCorrect);
-  // A partial selection on a multi-select question is wrong (all-or-nothing scoring).
-  if (q.type === 'multi' && q.correctIds.length > 1) return [q.correctIds[0]];
+  if (pick === 'partial') {
+    // Multi-select only: all correct options but one, or (one correct option) the right one plus a wrong one.
+    if (q.type !== 'multi') throw new Error(`'partial' needs a multi-select question (Q${q.index + 1} is ${q.type})`);
+    if (q.correctIds.length > 1) return q.correctIds.slice(0, -1);
+    if (incorrect.length < 2) throw new Error(`Q${q.index + 1}: no partially correct selection exists`);
+    return [q.correctIds[0], incorrect[0].id];
+  }
+  if (incorrect.length === 0) throw new Error(`Q${q.index + 1}: every option is correct, so no wrong answer exists`);
   return [incorrect[0].id];
 }
 
@@ -193,9 +223,30 @@ function movement(e: LeaderboardEntry): string {
   return d > 0 ? `▲${d}` : d < 0 ? `▼${-d}` : '=';
 }
 
+/** Independent streak bookkeeping (the server's rule, re-implemented here to check it). */
+interface ExpectedStreak {
+  streak: number;
+  best: number;
+  lost: number;
+}
+
+/** Next rank to chase / lead over the next rank, recomputed from the expected standings. */
+function expectedStanding(standings: readonly LeaderboardEntry[], playerId: string): { nextUp: PlayerFeedback['nextUp']; leadBy: PlayerFeedback['leadBy'] } {
+  const me = standings.find((e) => e.playerId === playerId)!;
+  const higher = standings.filter((e) => e.score > me.score);
+  if (higher.length) {
+    const target = Math.min(...higher.map((e) => e.score));
+    const first = standings.find((e) => e.score === target)!;
+    return { nextUp: { rank: first.rank, nickname: first.nickname, pointsBehind: target - me.score }, leadBy: null };
+  }
+  const tied = standings.some((e) => e.playerId !== playerId && e.score === me.score);
+  const lower = standings.filter((e) => e.score < me.score).map((e) => e.score);
+  return { nextUp: null, leadBy: !tied && lower.length ? me.score - Math.max(...lower) : null };
+}
+
 function sameEntries(actual: readonly LeaderboardEntry[] | null | undefined, expected: readonly LeaderboardEntry[], what: string): void {
   check(actual, `${what}: missing leaderboard`);
-  const pick = (e: LeaderboardEntry) => [e.playerId, e.nickname, e.score, e.rank, e.previousRank, e.lastPoints];
+  const pick = (e: LeaderboardEntry) => [e.playerId, e.nickname, e.score, e.rank, e.previousRank, e.lastPoints, e.streak];
   const a = JSON.stringify(actual.map(pick));
   const b = JSON.stringify(expected.map(pick));
   check(a === b, `${what}: leaderboard mismatch\n  expected ${b}\n  actual   ${a}`);
@@ -410,11 +461,13 @@ export async function runMasterplanFlow(opts: FlowOptions): Promise<FlowResult> 
             imageAlt: uploads.options[i].alt,
             isCorrect: o.correct === true,
           })),
+          ...(imageQ.imageDisplay ? { imageDisplay: imageQ.imageDisplay } : {}),
           baseRevision: created.question.revision,
         }),
         200,
         'save image question',
       ).question;
+      if (imageQ.imageDisplay) check(canonical(saved.imageDisplay) === canonical(imageQ.imageDisplay), 'the image framing (big screen + phones) is saved with the question');
       const broadcast = (await live).question;
       check(broadcast.revision === saved.revision, 'broadcast carries the saved revision');
       check(broadcast.imageKey === uploads.prompt.key, 'broadcast carries the prompt image');
@@ -491,6 +544,7 @@ export async function runMasterplanFlow(opts: FlowOptions): Promise<FlowResult> 
 
     // Independent expectations, recomputed from answer acks.
     const totals = new Map(players.map((p) => [p.playerId, 0]));
+    const streaks = new Map<string, ExpectedStreak>(players.map((p) => [p.playerId, { streak: 0, best: 0, lost: 0 }]));
     let prevRanks = new Map<string, number>();
     const outcomes: QuestionOutcome[] = [];
     let rankChanges = 0;
@@ -505,7 +559,11 @@ export async function runMasterplanFlow(opts: FlowOptions): Promise<FlowResult> 
 
         await action(i === 0 ? 'start' : 'next');
         const countdown = await display.wait((v) => v.phase === 'COUNTDOWN' && v.questionIndex === i, { from: displayMark, timeoutMs, what: 'COUNTDOWN' });
-        check(countdown.question?.id === q.id && countdown.question.options.length === 0, 'countdown shows the prompt only');
+        check(countdown.question?.id === q.id && countdown.question.options.length === 0, 'countdown shows the prompt (and image) but no options');
+        check(
+          countdown.question.imageUrl === (q.imageKey ? `/media/${q.imageKey}` : null) && canonical(countdown.question.imageDisplay) === canonical(q.imageDisplay),
+          'countdown carries the question image and its framing',
+        );
 
         const opened = await Promise.all(
           players.map((p, k) => p.state.wait((v) => v.phase === 'QUESTION_OPEN' && v.questionIndex === i, { from: playerMarks[k], timeoutMs, what: `Q${i + 1} open` })),
@@ -513,6 +571,7 @@ export async function runMasterplanFlow(opts: FlowOptions): Promise<FlowResult> 
         for (const v of opened) {
           check(v.question?.id === q.id, 'players get the right question');
           check(JSON.stringify(v.question.options.map((o) => o.id)) === JSON.stringify(q.options.map((o) => o.id)), 'players get every option in order');
+          check(canonical(v.question.imageDisplay) === canonical(q.imageDisplay), 'players get the image framing');
         }
 
         // Answers, each after the player's planned delay.
@@ -562,20 +621,36 @@ export async function runMasterplanFlow(opts: FlowOptions): Promise<FlowResult> 
         check(reveal, 'host view has reveal info');
         check(sameSet(reveal.correctOptionIds, q.correctIds), 'reveal shows the authored correct options');
         check(reveal.explanation === q.explanation, 'reveal shows the explanation');
-        const correctness = new Map<string, boolean | null>();
+        // Judge + score every answer independently (multi-select earns partial credit).
+        const outcome = new Map<string, AnswerOutcome>();
+        const accuracy = new Map<string, number>();
         const points = new Map<string, number>();
         for (const a of answers) {
           if (!a.ack || !a.sel) {
-            correctness.set(a.p.playerId, q.type === 'poll' ? null : false);
+            outcome.set(a.p.playerId, 'no_answer');
+            accuracy.set(a.p.playerId, 0);
             points.set(a.p.playerId, 0);
             continue;
           }
-          const correct = isAnswerCorrect(q.type, a.sel, q.correctIds);
-          correctness.set(a.p.playerId, correct);
-          points.set(a.p.playerId, computePoints({ basePoints: q.points, durationMs: q.durationSec * 1000, responseMs: a.ack.responseMs, correct }));
+          const s = scoreAnswer({
+            type: q.type,
+            selectedIds: a.sel,
+            correctIds: q.correctIds,
+            optionCount: q.options.length,
+            basePoints: q.points,
+            durationMs: q.durationSec * 1000,
+            responseMs: a.ack.responseMs,
+          });
+          outcome.set(a.p.playerId, s.outcome);
+          accuracy.set(a.p.playerId, s.accuracy);
+          points.set(a.p.playerId, s.points);
         }
-        const correctCount = [...correctness.values()].filter((c) => c === true).length;
-        check(reveal.answeredCount === answered.length && reveal.correctCount === correctCount, 'reveal counts match the answers sent');
+        const correctCount = [...outcome.values()].filter((o) => o === 'correct').length;
+        const partialCount = [...outcome.values()].filter((o) => o === 'partial').length;
+        check(
+          reveal.answeredCount === answered.length && reveal.correctCount === correctCount && reveal.partialCount === partialCount,
+          `reveal counts match the answers sent (answered ${answered.length}, correct ${correctCount}, partial ${partialCount})`,
+        );
         for (const o of q.options) {
           const expected = answered.filter((a) => a.sel!.includes(o.id)).length;
           check(reveal.counts[o.id] === expected, `reveal count for option "${o.text || o.id}"`);
@@ -587,10 +662,26 @@ export async function runMasterplanFlow(opts: FlowOptions): Promise<FlowResult> 
           check(result, `${p.spec.nickname} gets a result`);
           const exp = points.get(p.playerId)!;
           check(result.answered === (answers[k].ack !== null), `${p.spec.nickname} answered flag`);
-          check(result.correct === (q.type === 'poll' ? null : correctness.get(p.playerId) === true), `${p.spec.nickname} correctness`);
+          check(result.correct === (q.type === 'poll' ? null : outcome.get(p.playerId) === 'correct'), `${p.spec.nickname} correctness`);
+          check(result.outcome === outcome.get(p.playerId), `${p.spec.nickname} outcome: expected ${outcome.get(p.playerId)}, got ${result.outcome}`);
+          check(result.accuracy === accuracy.get(p.playerId), `${p.spec.nickname} accuracy: expected ${accuracy.get(p.playerId)}, got ${result.accuracy}`);
           check(result.pointsAwarded === exp, `${p.spec.nickname} points: expected ${exp}, got ${result.pointsAwarded}`);
           totals.set(p.playerId, totals.get(p.playerId)! + exp);
         });
+
+        // Streaks: fully correct extends, partial / wrong / no answer ends (reported when >= 2), polls skipped.
+        for (const p of players) {
+          const s = streaks.get(p.playerId)!;
+          if (q.type === 'poll') s.lost = 0;
+          else if (outcome.get(p.playerId) === 'correct') {
+            s.streak += 1;
+            s.best = Math.max(s.best, s.streak);
+            s.lost = 0;
+          } else {
+            s.lost = s.streak >= 2 ? s.streak : 0;
+            s.streak = 0;
+          }
+        }
 
         // Leaderboard after EVERY question, with rank movement.
         const boardMark = host.mark();
@@ -602,6 +693,7 @@ export async function runMasterplanFlow(opts: FlowOptions): Promise<FlowResult> 
           players.map((p) => ({ playerId: p.playerId, nickname: p.spec.nickname, score: totals.get(p.playerId)! })),
           prevRanks,
           points,
+          new Map(players.map((p) => [p.playerId, streaks.get(p.playerId)!.streak])),
         );
         sameEntries(board.standings, expected, 'host standings');
         sameEntries(board.leaderboard, expected.slice(0, 10), 'host stage leaderboard');
@@ -611,18 +703,37 @@ export async function runMasterplanFlow(opts: FlowOptions): Promise<FlowResult> 
           players.map(async (p, k) => {
             const v = await p.state.wait((pv) => pv.phase === 'LEADERBOARD' && pv.questionIndex === i, { from: playerBoardMarks[k], timeoutMs, what: 'LEADERBOARD' });
             const mine = expected.find((e) => e.playerId === p.playerId)!;
-            sameEntries(v.leaderboardTop, expected.slice(0, 5), `${p.spec.nickname} phone top 5`);
-            check(v.me.rank === mine.rank && v.me.score === mine.score && v.me.previousRank === mine.previousRank, `${p.spec.nickname} sees own rank ${mine.rank}`);
+            const nick = p.spec.nickname;
+            sameEntries(v.leaderboardTop, expected.slice(0, 5), `${nick} phone top 5`);
+            check(v.me.rank === mine.rank && v.me.score === mine.score && v.me.previousRank === mine.previousRank, `${nick} sees own rank ${mine.rank}`);
+            // Personal feedback: the same on the reveal and the leaderboard, derived from the shared standings.
+            const fb = v.feedback;
+            check(fb, `${nick} gets feedback on the leaderboard`);
+            check(JSON.stringify(playerReveals[k].feedback) === JSON.stringify(fb), `${nick} feedback is the same on the reveal and the leaderboard`);
+            const s = streaks.get(p.playerId)!;
+            check(
+              fb.streak === s.streak && fb.bestStreak === s.best && fb.streakLost === s.lost,
+              `${nick} streak: expected ${JSON.stringify(s)}, got ${JSON.stringify([fb.streak, fb.bestStreak, fb.streakLost])}`,
+            );
+            const delta = mine.previousRank === null ? null : mine.previousRank - mine.rank;
+            check(fb.rank === mine.rank && fb.previousRank === mine.previousRank && fb.rankDelta === delta, `${nick} feedback rank movement`);
+            const exp = expectedStanding(expected, p.playerId);
+            check(
+              JSON.stringify(fb.nextUp) === JSON.stringify(exp.nextUp) && fb.leadBy === exp.leadBy,
+              `${nick} next rank / lead: expected ${JSON.stringify(exp)}, got ${JSON.stringify({ nextUp: fb.nextUp, leadBy: fb.leadBy })}`,
+            );
+            check(fb.playerCount === players.length && fb.questionsLeft === totalQuestions - i - 1, `${nick} feedback player count / questions left`);
           }),
         );
         rankChanges += expected.filter((e) => e.previousRank !== null && e.previousRank !== e.rank).length;
         prevRanks = new Map(expected.map((e) => [e.playerId, e.rank]));
 
-        detail(`${answered.length}/${players.length} answered · ${q.type === 'poll' ? 'poll (unscored)' : `${correctCount} correct`} · ${closedBy === 'host' ? 'host closed the question' : 'auto-locked when everyone answered'}`);
+        const judged = q.type === 'poll' ? 'poll (unscored)' : `${correctCount} correct${q.type === 'multi' ? `, ${partialCount} partial credit` : ''}`;
+        detail(`${answered.length}/${players.length} answered · ${judged} · ${closedBy === 'host' ? 'host closed the question' : 'auto-locked when everyone answered'}`);
         for (const line of table(
-          ['#', 'move', 'player', 'points', 'total'],
-          expected.map((e) => [e.rank, movement(e), e.nickname, `+${e.lastPoints}`, e.score]),
-          ['r', 'l', 'l', 'r', 'r'],
+          ['#', 'move', 'player', 'answer', 'points', 'total', 'streak'],
+          expected.map((e) => [e.rank, movement(e), e.nickname, outcome.get(e.playerId)!, `+${e.lastPoints}`, e.score, e.streak]),
+          ['r', 'l', 'l', 'l', 'r', 'r', 'r'],
         ).split('\n')) {
           detail(line);
         }
@@ -634,10 +745,12 @@ export async function runMasterplanFlow(opts: FlowOptions): Promise<FlowResult> 
           prompt: q.prompt,
           answered: answered.length,
           correct: correctCount,
+          partial: partialCount,
           closedBy,
           correctOptionIds: [...reveal.correctOptionIds],
           points: Object.fromEntries(players.map((p) => [p.spec.nickname, points.get(p.playerId)!])),
-          correctNicknames: players.filter((p) => correctness.get(p.playerId) === true).map((p) => p.spec.nickname),
+          correctNicknames: players.filter((p) => outcome.get(p.playerId) === 'correct').map((p) => p.spec.nickname),
+          partialNicknames: players.filter((p) => outcome.get(p.playerId) === 'partial').map((p) => p.spec.nickname),
           standings: expected,
         });
       });
@@ -666,7 +779,9 @@ export async function runMasterplanFlow(opts: FlowOptions): Promise<FlowResult> 
       await Promise.all(
         players.map(async (p, k) => {
           const v = await p.state.wait((pv) => pv.phase === 'FINISHED', { from: marks[k], timeoutMs, what: 'FINISHED' });
-          check(v.me.rank === expected.find((e) => e.playerId === p.playerId)!.rank, `${p.spec.nickname} sees final rank`);
+          const mine = expected.find((e) => e.playerId === p.playerId)!;
+          check(v.me.rank === mine.rank, `${p.spec.nickname} sees final rank`);
+          check(v.feedback?.rank === mine.rank && v.feedback.streak === mine.streak && v.feedback.questionsLeft === 0, `${p.spec.nickname} final feedback`);
         }),
       );
       detail(`podium: ${podium.map((e) => `${e.rank}. ${e.nickname} (${e.score})`).join(' · ')}`);
@@ -681,28 +796,35 @@ export async function runMasterplanFlow(opts: FlowOptions): Promise<FlowResult> 
         'results standings match the final leaderboard',
       );
       results.questions.forEach((qs, i) => {
-        check(qs.questionId === published[i].id && qs.answeredCount === outcomes[i].answered && qs.correctCount === outcomes[i].correct, `results stats for Q${i + 1}`);
+        check(
+          qs.questionId === published[i].id && qs.answeredCount === outcomes[i].answered && qs.correctCount === outcomes[i].correct && qs.partialCount === outcomes[i].partial,
+          `results stats for Q${i + 1}`,
+        );
       });
 
       const res = await owner.get(`/api/sessions/${sessionId}/results.csv`);
       expectStatus(res, 200, 'results.csv');
       check((res.headers.get('content-type') ?? '').startsWith('text/csv'), 'CSV content type');
       const rows = parseCsv(res.text);
-      check(rows[0].join() === ['Rank', 'Nickname', 'Score', 'Correct', ...published.map((_, i) => `Q${i + 1}`)].join(), 'CSV header');
+      // Pre-partial-credit layout kept (Rank, Nickname, Score, Correct, Q1…Qn); `Partial` is appended last.
+      check(rows[0].join() === ['Rank', 'Nickname', 'Score', 'Correct', ...published.map((_, i) => `Q${i + 1}`), 'Partial'].join(), 'CSV header');
       check(rows.length === players.length + 1, 'one CSV row per player');
       finalStandings.forEach((e, r) => {
         const row = rows[r + 1];
-        const perQuestion = row.slice(4).map(Number);
+        const perQuestion = row.slice(4, 4 + published.length).map(Number);
         const correct = outcomes.filter((o) => o.correctNicknames.includes(e.nickname)).length;
+        const partial = outcomes.filter((o) => o.partialNicknames.includes(e.nickname)).length;
+        check(row.length === 5 + published.length, `CSV row width for ${e.nickname}`);
         check(Number(row[0]) === e.rank && row[1] === e.nickname && Number(row[2]) === e.score, `CSV row for ${e.nickname}`);
         check(Number(row[3]) === correct, `CSV correct count for ${e.nickname}`);
+        check(Number(row[4 + published.length]) === partial, `CSV partial count for ${e.nickname}`);
         check(perQuestion.reduce((s, n) => s + n, 0) === e.score, `CSV per-question points add up for ${e.nickname}`);
       });
       detail(`results: ${results.questions.length} questions, ${results.standings.length} players · CSV ${rows.length - 1} rows`);
       return { results, csv: res.text };
     });
 
-    const scannedMessages = await step('No correct answers or tokens reached the projector/phones before reveal', async () => {
+    const scannedMessages = await step('No correct answers, options (in the countdown), feedback or tokens reached the projector/phones too early', async () => {
       const explanations = published.map((q) => q.explanation).filter(Boolean);
       const tokens = players.map((p) => p.token);
       let scanned = 0;
@@ -716,6 +838,12 @@ export async function runMasterplanFlow(opts: FlowOptions): Promise<FlowResult> 
           if (REVEALED_PHASES.includes(msg.view.phase)) continue;
           check(!keys.has('correctOptionIds'), `${label}: correctOptionIds before reveal (${msg.view.phase})`);
           check(!explanations.some((e) => json.includes(e)), `${label}: explanation before reveal (${msg.view.phase})`);
+          check(!('feedback' in msg.view) || msg.view.feedback === null, `${label}: feedback before reveal (${msg.view.phase})`);
+          const counting = msg.view.phase === 'COUNTDOWN' || (msg.view.phase === 'PAUSED' && msg.view.pausedFrom === 'COUNTDOWN');
+          if (counting) {
+            const q = published[msg.view.questionIndex];
+            check(!q.options.some((o) => json.includes(o.id)), `${label}: options sent during the countdown (Q${q.index + 1})`);
+          }
         }
       };
       scan('display', display.messages);

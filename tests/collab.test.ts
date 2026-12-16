@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Socket } from 'socket.io-client';
-import type { EditorPresence, Question, QuizDraft } from '../shared/types.ts';
-import { ApiClient, connectSocket, emitAck, sleep, startTestServer, waitFor, type TestServer } from './helpers.ts';
+import type { EditorPresence, ImageDisplay, Question, QuizDraft } from '../shared/types.ts';
+import { ApiClient, connectSocket, emitAck, PNG_1x1, sleep, startTestServer, waitFor, type TestServer } from './helpers.ts';
 
 let srv: TestServer;
 let alice: ApiClient; // owner
@@ -76,6 +76,37 @@ describe('optimistic concurrency between two editors', () => {
     const keepMine = await alice.put(url, putBody(aliceStale.body.error.details.current, { prompt: 'Alice stale' }));
     expect(keepMine.status).toBe(200);
     expect(keepMine.body.question.revision).toBe(4);
+  });
+
+  it('image framing edits fan out to co-editors and conflict like any other field', async () => {
+    const form = new FormData();
+    form.append('file', new Blob([new Uint8Array(PNG_1x1)], { type: 'image/png' }), 'pic.png');
+    const up = await bob.request('POST', `/api/quizzes/${quiz.id}/media`, undefined, { form });
+    expect(up.status).toBe(201);
+    const { question } = (await alice.post(`/api/quizzes/${quiz.id}/questions`, {})).body as { question: Question };
+    const url = `/api/quizzes/${quiz.id}/questions/${question.id}`;
+    const withImage: Question = (await bob.put(url, putBody(question, { imageKey: up.body.key, imageAlt: 'Pic' }))).body.question;
+
+    const sa = await editorSocket(alice.cookie);
+    expect((await emitAck(sa, 'editor:join', { quizId: quiz.id })).ok).toBe(true);
+    const framing: ImageDisplay = {
+      stage: { fit: 'cover', zoom: 2, x: 10, y: 90, size: 'xlarge' },
+      phone: { fit: 'cover', zoom: 1, x: 50, y: 20, size: 'large', show: true },
+    };
+    const seen = waitFor<{ question: Question }>(sa, 'quiz:question_upserted', (p) => p.question.id === question.id && p.question.revision === withImage.revision + 1);
+    const bobSave = await bob.put(url, putBody(withImage, { imageDisplay: framing }));
+    expect(bobSave.status).toBe(200);
+    expect((await seen).question.imageDisplay).toEqual(framing);
+
+    // Alice's edit was based on the revision before Bob's framing change: 409 carries his settings.
+    const stale = await alice.put(url, putBody(withImage, { imageDisplay: null, prompt: 'Alice' }));
+    expect(stale.status).toBe(409);
+    expect(stale.body.error.details.current.imageDisplay).toEqual(framing);
+    // "Keep mine" on the new revision replaces them.
+    const keepMine = await alice.put(url, putBody(stale.body.error.details.current, { imageDisplay: null, prompt: 'Alice' }));
+    expect(keepMine.status).toBe(200);
+    expect(keepMine.body.question.imageDisplay).toBeNull();
+    sa.close();
   });
 
   it('meta PATCH conflict returns the current meta', async () => {

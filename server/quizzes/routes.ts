@@ -46,6 +46,7 @@ import {
   loadQuestion,
   loadQuizDraft,
   loadQuizMeta,
+  nextImageDisplayColumn,
   questionOrder,
   referencedImageKeys,
   replaceOptions,
@@ -188,7 +189,7 @@ export function quizzesRouter(ctx: AppContext): Router {
         db,
         `UPDATE questions
             SET type = ?, prompt = ?, image_key = ?, image_alt = ?, duration_sec = ?, points = ?, explanation = ?,
-                revision = revision + 1, updated_by = ?, updated_at = ?
+                image_display = ?, revision = revision + 1, updated_by = ?, updated_at = ?
           WHERE id = ?`,
         input.type,
         input.prompt,
@@ -197,6 +198,8 @@ export function quizzesRouter(ctx: AppContext): Router {
         input.durationSec,
         input.points,
         input.explanation,
+        // Omitted = keep (reset if the picture was replaced), null = original look; see repo.ts.
+        nextImageDisplayColumn(row, input),
         user.id,
         now,
         qid,
@@ -247,6 +250,7 @@ export function quizzesRouter(ctx: AppContext): Router {
           durationSec: src.durationSec,
           points: src.points,
           explanation: src.explanation,
+          imageDisplay: src.imageDisplay,
           options: src.options.map((o) => ({ ...o, id: newId() })),
         },
       });

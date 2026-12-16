@@ -3,9 +3,14 @@ import { createRoot } from 'react-dom/client';
 import { createBrowserRouter, RouterProvider } from 'react-router';
 import './styles.css';
 import { AuthProvider, RequireAuth } from './lib/auth.tsx';
+import { initTheme, ThemeProvider } from './lib/theme.tsx';
 import { PageLoader } from './ui/PageLoader.tsx';
 import { RouteError } from './ui/RouteError.tsx';
 import { ToastProvider } from './ui/Toast.tsx';
+
+// Apply the saved theme to <html data-theme> (and the favicon) before React renders anything.
+// The CSP forbids inline scripts, so this module is the earliest place to do it.
+initTheme();
 
 // Shell / auth / dashboard (design-system owner)
 const HomePage = lazy(() => import('./pages/HomePage.tsx'));
@@ -55,10 +60,12 @@ const router = createBrowserRouter([
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <AuthProvider>
-      <ToastProvider>
-        <RouterProvider router={router} />
-      </ToastProvider>
-    </AuthProvider>
+    <ThemeProvider>
+      <AuthProvider>
+        <ToastProvider>
+          <RouterProvider router={router} />
+        </ToastProvider>
+      </AuthProvider>
+    </ThemeProvider>
   </StrictMode>,
 );

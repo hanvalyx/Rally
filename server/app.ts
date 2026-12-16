@@ -96,9 +96,14 @@ export function createApp(overrides: Partial<AppConfig> = {}): RunningApp {
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, activeSessions: ctx.games.activeCount() });
   });
-  // Public, non-secret settings the client mirrors (e.g. the editor's pre-upload size check).
+  // Public, non-secret settings the client mirrors (e.g. the editor's pre-upload size check, and the
+  // site's default theme for viewers who never picked one — 'auto' is resolved in the browser).
   app.get('/api/config', (_req, res) => {
-    const body: PublicConfig = { maxUploadBytes: config.maxUploadBytes, signupCodeRequired: config.signupCode !== '' };
+    const body: PublicConfig = {
+      maxUploadBytes: config.maxUploadBytes,
+      signupCodeRequired: config.signupCode !== '',
+      defaultTheme: config.defaultTheme,
+    };
     res.setHeader('Cache-Control', 'no-cache');
     res.json(body);
   });

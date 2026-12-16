@@ -1,3 +1,8 @@
+import type { ThemeName, ThemePreference } from './theme.ts';
+import type { ImageDisplay } from './imageDisplay.ts';
+export type { ImageDisplay, ImageFrame, ImageFit, StageImageFrame, PhoneImageFrame, StageImageSize, PhoneImageSize } from './imageDisplay.ts';
+export type { ThemeName, ThemePreference } from './theme.ts';
+
 /**
  * Shared domain + wire contract for Rally.
  * Imported by both server (Node type-stripping) and client (Vite).
@@ -61,6 +66,8 @@ export interface Question {
   durationSec: number;
   points: number;
   explanation: string;
+  /** How the question image is framed on the big screen and on phones; null = original look. */
+  imageDisplay: ImageDisplay | null;
   /** Monotonic per-question revision for optimistic concurrency. */
   revision: number;
   /** 0-based position within the quiz. */
@@ -80,6 +87,8 @@ export interface QuestionInput {
   points: number;
   explanation: string;
   options: QuestionOption[];
+  /** Image framing; omitted = keep the stored value, null = reset to the original look. */
+  imageDisplay?: ImageDisplay | null;
   /** The revision the client's edit was based on. Mismatch -> 409. */
   baseRevision: number;
 }
@@ -199,6 +208,8 @@ export interface PublicConfig {
   maxUploadBytes: number;
   /** True when the server was started with SIGNUP_CODE: new accounts must provide it. */
   signupCodeRequired: boolean;
+  /** Site default for viewers without a saved preference (env DEFAULT_THEME; 'auto' = by season). */
+  defaultTheme: ThemePreference;
 }
 
 /** Presence entry in the collaborative editor. */
@@ -231,6 +242,8 @@ export interface SnapshotQuestion {
   points: number;
   explanation: string;
   options: SnapshotOption[];
+  /** Absent in snapshots published before image settings existed (= original look). */
+  imageDisplay?: ImageDisplay | null;
 }
 
 export interface QuizSnapshot {
@@ -268,6 +281,8 @@ export type SessionStatus = 'active' | 'finished' | 'cancelled' | 'expired';
 
 /** Response of POST /api/quizzes/:id/sessions */
 export interface SessionCreated {
+  /** Theme stored with the session (everyone in this game sees it). */
+  theme: ThemeName;
   sessionId: string;
   pin: string;
   hostUrl: string;
@@ -277,6 +292,8 @@ export interface SessionCreated {
 
 /** Response of GET /api/join/:pin */
 export interface JoinLookup {
+  /** The game's theme, so the join page can switch look before the player joins. */
+  theme: ThemeName;
   sessionId: string;
   quizTitle: string;
   phase: GamePhase;
@@ -297,6 +314,8 @@ export interface PublicQuestion {
   points: number;
   scored: boolean;
   options: PublicOption[];
+  /** Image framing for stage + phone (null = original look). Sent from COUNTDOWN on (no options then). */
+  imageDisplay: ImageDisplay | null;
 }
 
 export interface PublicOption {
@@ -313,6 +332,8 @@ export interface RevealInfo {
   counts: Record<string, number>;
   answeredCount: number;
   correctCount: number;
+  /** Players who earned partial credit (multi-select only). */
+  partialCount: number;
 }
 
 export interface LeaderboardEntry {
@@ -325,6 +346,8 @@ export interface LeaderboardEntry {
   previousRank: number | null;
   /** Points earned on the most recent question. */
   lastPoints: number;
+  /** Consecutive FULLY correct answers up to the latest question (polls neither extend nor break it). */
+  streak: number;
 }
 
 export interface RosterPlayer {
@@ -337,6 +360,8 @@ export interface RosterPlayer {
 
 /** Fields shared by host and display views. */
 export interface StageView {
+  /** The game's theme (chosen by the host at launch). */
+  theme: ThemeName;
   sessionId: string;
   pin: string;
   joinUrl: string;
@@ -385,9 +410,19 @@ export interface PlayerAnswerState {
   responseMs: number;
 }
 
+/** How a player's answer to one question was judged. */
+export type AnswerOutcome = 'correct' | 'partial' | 'incorrect' | 'no_answer' | 'poll';
+
 export interface PlayerResult {
-  /** null for unscored polls */
+  /** null for unscored polls; true only when FULLY correct (partial credit is false here). */
   correct: boolean | null;
+  outcome: AnswerOutcome;
+  /** Credit for the selection, 0–1 (1 = fully correct; multi-select partial credit in between). */
+  accuracy: number;
+  /** Multi-select detail (single / true-false: 0 or 1 of 1). */
+  correctSelected: number;
+  correctTotal: number;
+  wrongSelected: number;
   answered: boolean;
   pointsAwarded: number;
   correctOptionIds: string[];
@@ -396,6 +431,8 @@ export interface PlayerResult {
 
 export interface PlayerView {
   role: 'player';
+  /** The game's theme (chosen by the host at launch). */
+  theme: ThemeName;
   sessionId: string;
   quizTitle: string;
   phase: GamePhase;
@@ -420,6 +457,30 @@ export interface PlayerView {
   result: PlayerResult | null;
   /** Top 5 in LEADERBOARD / FINISHED. */
   leaderboardTop: LeaderboardEntry[] | null;
+  /** Personal performance data, populated in REVEAL / LEADERBOARD / FINISHED (null otherwise). */
+  feedback: PlayerFeedback | null;
+}
+
+/** Facts the phone turns into streak / rank / encouragement messages (enhancement 5). */
+export interface PlayerFeedback {
+  /** Consecutive fully correct answers, including the latest question. */
+  streak: number;
+  /** Longest streak so far in this game. */
+  bestStreak: number;
+  /** The latest question ended a streak of 2 or more. */
+  streakLost: number;
+  /** Rank after / before the latest question (competition ranking; null before any rank). */
+  rank: number | null;
+  previousRank: number | null;
+  /** previousRank - rank: positive = climbed, negative = dropped, 0 = held, null = no previous rank. */
+  rankDelta: number | null;
+  /** The next better rank to chase (null when first). pointsBehind > 0. */
+  nextUp: { rank: number; nickname: string; pointsBehind: number } | null;
+  /** When first: lead over the next rank (null when tied for first or alone). */
+  leadBy: number | null;
+  playerCount: number;
+  /** Questions still to come after the latest one. */
+  questionsLeft: number;
 }
 
 export type GameView = HostView | DisplayView | PlayerView;
@@ -526,6 +587,8 @@ export interface QuestionStats {
   type: QuestionType;
   answeredCount: number;
   correctCount: number;
+  /** Answers that earned partial credit (multi-select). */
+  partialCount: number;
   averageResponseMs: number | null;
   counts: Record<string, number>;
   options: { id: string; text: string; isCorrect: boolean }[];
@@ -544,6 +607,7 @@ export interface SessionResults {
 }
 
 export interface SessionListItem {
+  theme: ThemeName;
   sessionId: string;
   quizId: string;
   quizTitle: string;

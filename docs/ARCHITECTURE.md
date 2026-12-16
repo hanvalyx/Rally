@@ -50,6 +50,9 @@ See `server/db/migrations/001_init.sql`. Key rules:
 - Media: an `image_key` on a question/option must reference a `media` row **with the same `quiz_id`** (upload ownership). Unknown/foreign keys → 400.
 - Snapshots are immutable JSON (`QuizSnapshot`). Sessions reference a snapshot; edits to the draft never affect running games.
 - `answers` unique `(session_id, player_id, question_index)`; `score_events` unique per player per question; active PIN unique (partial index).
+- `game_sessions.theme` (migration `004_session_theme.sql`): `classic` | `christmas` (CHECK), fixed when the game is created; rows from before the migration are `classic` (the only look that existed then). See §9 "Themes".
+- Migration `005_image_display_partial_credit.sql` (additive, every existing row preserved): `questions.image_display` (JSON `ImageDisplay`, NULL = the original look), `answers.accuracy` (0–1; NULL for polls and for answers recorded before partial credit — `is_correct` says which), `score_events.reason` also allows `partial` (table rebuilt with all rows copied).
+- **Migrations are append-only.** `migrate()` skips any file name already recorded in `schema_migrations`, so editing a file that has been applied anywhere (a developer's `data/rally.db`, Render) never reaches that database and its schema silently drifts from fresh installs. Treat every existing file — 005 included — as frozen; put further schema changes in a new `006_*.sql`.
 
 ## 4. Security baseline (all modules)
 
@@ -113,14 +116,16 @@ Every successful content mutation must (a) bump revisions and `quizzes.updated_a
 ### Sessions (`server/sessions/routes.ts`, mounted `/api`)
 | Method | Path | Auth | Response |
 |---|---|---|---|
-| POST | `/quizzes/:id/sessions` | launch | 201 `SessionCreated`. Uses `snapshotVersion` or latest; 422 if never published. Generates a unique 6-digit PIN among active sessions (retry on collision). Limits (`GameManager.limits`): at most **5 live sessions per host** — at the cap, launching a quiz again ends (`cancelled`) the host's oldest LOBBY of that same quiz that **no player has joined**; if there is none → 409 `too_many_sessions`. At most **200 live sessions server-wide** → 503 `server_busy`. **20 creations / 10 min per user** → 429. Sessions of one snapshot share one parsed copy in memory. |
+| POST | `/quizzes/:id/sessions` | launch | 201 `SessionCreated`. Uses `snapshotVersion` or latest; 422 if never published. Generates a unique 6-digit PIN among active sessions (retry on collision). Limits (`GameManager.limits`): at most **5 live sessions per host** — at the cap, launching a quiz again ends (`cancelled`) the host's oldest LOBBY of that same quiz that **no player has joined**; if there is none → 409 `too_many_sessions`. At most **200 live sessions server-wide** → 503 `server_busy`. **20 creations / 10 min per user** → 429. Sessions of one snapshot share one parsed copy in memory. Optional `theme` (`classic` \| `christmas`; the client sends the host's currently resolved theme) is stored with the session and returned; without it the server default applies (`DEFAULT_THEME`, `auto` resolved on the **server's** date); anything else (including `auto`) → 400. |
 | GET | `/quizzes/:id/sessions` | view | `{ sessions: SessionListItem[] }` |
 | GET | `/sessions` | signed in | `{ sessions: SessionListItem[] }` sessions hosted by the caller |
 | GET | `/sessions/:id` | session host | `{ session: SessionListItem }` |
 | GET | `/sessions/:id/results` | session host or quiz `launch` cap | `SessionResults` |
-| GET | `/sessions/:id/results.csv` | same | CSV (rank, nickname, score, correct count, per-question points). Escape cells; prefix `'` to values starting with `= + - @` (CSV injection). |
+| GET | `/sessions/:id/results.csv` | same | CSV (rank, nickname, score, fully correct count, per-question points, then the partial-credit count as the **last** column so the original column positions are unchanged). Escape cells; prefix `'` to values starting with `= + - @` (CSV injection). |
 | GET | `/sessions/:id/qr.svg` | public | SVG QR code of the join URL (`<origin>/join/<pin>`) |
-| GET | `/join/:pin` | public, rate-limited (§8 "Joining and rate limits") | `JoinLookup`; 404 if no active session with that PIN; 429 once the caller's IP used its PIN-miss budget (even for a live PIN) |
+| GET | `/join/:pin` | public, rate-limited (§8 "Joining and rate limits") | `JoinLookup` (incl. the game's `theme`); 404 if no active session with that PIN; 429 once the caller's IP used its PIN-miss budget (even for a live PIN) |
+
+`GET /api/config` (public, `server/app.ts`) returns `PublicConfig`: `maxUploadBytes`, `signupCodeRequired`, `defaultTheme` (`auto` \| `classic` \| `christmas`, from `DEFAULT_THEME`).
 
 ## 6. Client routes (`client/src/main.tsx` — already wired)
 
@@ -155,9 +160,9 @@ Client behaviour (editor page):
 `GameManager` (`server/game/manager.ts`) holds one in-memory `GameSession` per active session (rehydrated from DB on boot). The server owns phase, clock, deadlines, correctness, scoring. All transitions go through `nextPhase()` from `shared/machine.ts`; invalid actions → `wrong_phase` error. Each transition persists `game_sessions` columns and broadcasts.
 
 Timing (server clock, `Date.now()`):
-- `start`/`next` → COUNTDOWN for `config.countdownMs`, `countdownEndsAt` set; the question prompt (no options) may be shown.
+- `start`/`next` → COUNTDOWN for `config.countdownMs`, `countdownEndsAt` set. During the countdown (and PAUSED from it) every view's `question` carries the prompt, `imageUrl`, `imageAlt` and `imageDisplay` (so the upcoming image can be shown next to the 3-2-1) but `options: []` — no option ids, texts or images are sent before QUESTION_OPEN.
 - COUNTDOWN elapsed → QUESTION_OPEN: `question_opened_at = now`, `deadline = now + durationSec*1000`.
-- Lock when: deadline passes (timer), **all connected, non-kicked players have answered**, or host `close`. Auto-lock still waits for an unanswered player whose connection dropped less than `GameManager.reconnectGraceMs` (5 s) ago — a page refresh, Wi-Fi blip or server restart (every player counts as just-dropped at boot) — and re-checks when that grace runs out. Resuming from PAUSED re-checks auto-lock (players may have left or been kicked during the pause). On lock: within one `tx()` compute/commit scores (`score_events` row per player incl. `no_answer` 0, `players.total_score` updated, `last_rank` saved), then immediately `reveal` → REVEAL. (ANSWER_LOCKED is a transient state that is still broadcast as `question_closed`.)
+- Lock when: deadline passes (timer), **all connected, non-kicked players have answered**, or host `close`. Auto-lock still waits for an unanswered player whose connection dropped less than `GameManager.reconnectGraceMs` (5 s) ago — a page refresh, Wi-Fi blip or server restart (every player counts as just-dropped at boot) — and re-checks when that grace runs out. Resuming from PAUSED re-checks auto-lock (players may have left or been kicked during the pause). On lock: within one `tx()` compute/commit scores (`score_events` row per player with reason `correct` \| `partial` \| `incorrect` \| `no_answer` \| `poll`, `players.total_score` updated, `last_rank` saved), update each player's in-memory streak, then immediately `reveal` → REVEAL. (ANSWER_LOCKED is a transient state that is still broadcast as `question_closed`.)
 - Host `show_leaderboard` → LEADERBOARD (cannot skip: leaderboard after **every** question). Host `next` → COUNTDOWN for the next question, or `finish` → FINISHED (podium). `finish` from LEADERBOARD before the last question ends early.
 - `pause` (COUNTDOWN/QUESTION_OPEN) freezes remaining ms; `resume` restores with a new deadline. `cancel` from any non-terminal phase → CANCELLED.
 - Terminal phases set `status` (`finished`/`cancelled`) and `ended_at`, release the PIN, and drop the session from memory after a short delay (sockets get a final state first).
@@ -175,10 +180,21 @@ Joining and rate limits (`server/game/joinGuard.ts`, shared by `GET /api/join/:p
 Answers (`player:answer`, `AnswerSubmitRequest`):
 - Reject unless phase is QUESTION_OPEN, `questionIndex` is current, `now <= deadline + ANSWER_GRACE_MS` (`too_late`), player not kicked, every optionId belongs to the question, and type rules hold (single/truefalse: exactly 1; poll: exactly 1; multi: 1..n distinct).
 - First valid submission wins: insert into `answers` (unique constraint). Same `submissionId` again → ack with `duplicate: true` (idempotent); different submission → `already_answered`.
-- `response_ms = min(now, deadline) - question_opened_at`. Correctness via `isAnswerCorrect`, points via `computePoints` (stored in `awarded_points` immediately; revealed only at REVEAL).
+- `response_ms = min(now, deadline) - question_opened_at`. Judged and scored by `scoreAnswer()` (see "Scoring" below): `awarded_points`, `is_correct` (1 only when **fully** correct; NULL for polls) and `accuracy` (0–1; NULL for polls) are stored immediately and revealed only at REVEAL.
 - Ack the player with `AnswerAck` (no correctness). Broadcast updated `answeredCount` to host/display (`answer_submitted`).
 
-Leaderboard: `buildLeaderboard()` (competition ranking, deterministic order). `previousRank` = rank after the previous question (as shown then — players kicked since still counted; identical live, after a restart and in results). Stage shows top 10, phones top 5 + own rank, host standings shows all. Podium = every player in ranks 1–3 **with score > 0** (ties may produce >1 per rank — show all tied); an empty podium means nobody scored (e.g. a poll-only quiz).
+Scoring (`shared/scoring.ts`, server clock only). `speed = remaining / duration`, clamped to 0–1.
+- single / true-false: unchanged — correct = `round(base × (0.5 + 0.5 × speed))`, wrong 0 (`computePoints` / `isAnswerCorrect`).
+- poll: 0 points, outcome `poll`.
+- multi-select partial credit: K correct options, W wrong options in the question, c / w of them picked. `accuracy = clamp(c/K − (W > 0 ? w/W : 0), 0, 1)`. accuracy 1 → full credit (the formula above, identical to before); 0 < accuracy < 1 → outcome `partial`, `round(base × 0.5 × accuracy × (0.75 + 0.25 × speed))`; 0 → `incorrect`, 0 points. A partial answer always earns less than `base × 0.5`, the slowest full-credit score (accuracy beats speed); picking every option scores 0 whenever the question has a wrong option; more correct picks never earn less.
+- `RevealInfo.correctCount` / `QuestionStats.correctCount` count fully correct answers; `partialCount` counts partial credit. CSV: `Rank, Nickname, Score, Correct, Q1…Qn, Partial` — the pre-partial-credit layout with `Partial` appended at the end, so templates that read the export by column position (Q1 = column E) keep working.
+- Backward compatible (migration 005): answers stored before partial credit have `accuracy` NULL and keep their all-or-nothing meaning (accuracy derived from `is_correct`); existing `score_events` rows are untouched.
+
+Leaderboard: `buildLeaderboard()` (competition ranking, deterministic order). `previousRank` = rank after the previous question (as shown then — players kicked since still counted; identical live, after a restart and in results). `streak` (every entry) = consecutive fully correct answers up to the latest locked question. Stage shows top 10, phones top 5 + own rank, host standings shows all. Podium = every player in ranks 1–3 **with score > 0** (ties may produce >1 per rank — show all tied); an empty podium means nobody scored (e.g. a poll-only quiz).
+
+Streaks: a fully correct answer extends the streak; partial credit, a wrong answer or no answer ends it (`streakLost` = the streak that just ended when it was ≥ 2, else 0); polls (answered or not) neither extend nor end it. Kept in memory per player and rebuilt on restart / for results by replaying `score_events` in question order (`streakHistory`, poll questions recognised by snapshot type).
+
+Player feedback (`PlayerView.feedback`: REVEAL / LEADERBOARD / FINISHED only, `null` otherwise; host and display views have none): `streak`, `bestStreak`, `streakLost`; `rank` (= `me.rank`), `previousRank`, `rankDelta = previousRank − rank` (positive = climbed); `nextUp` = the closest strictly higher score on the shared standings (its rank, the first nickname at that score in display order, `pointsBehind > 0`; null when nobody is ahead); `leadBy` = margin over the next score when first and not tied (else null); `playerCount`; `questionsLeft` (0 once FINISHED). Everything is derived from the same standings the leaderboards show (kicked players excluded), so all phones agree. The phone turns these facts into messages.
 
 ### Socket protocol
 Handshake auth: hosts by session cookie; players by join/resume; display by sessionId.
@@ -196,7 +212,7 @@ Client → server (all with ack):
 | `player:answer` | `AnswerSubmitRequest` | joined player on this socket | `AnswerAck \| SocketError` |
 
 Server → client:
-- `session_state` — `SessionStateMessage` with a **full role-specific view** (`HostView` / `DisplayView` / `PlayerView`) after every transition, roster change (`player_joined`/`roster_updated`), answer count change (`answer_submitted`, host+display only), and on attach/resume. Clients render purely from the latest view and use `serverNow` to estimate clock offset for timers. Player views are built per player (own `myAnswer`, `result`, `me.rank`).
+- `session_state` — `SessionStateMessage` with a **full role-specific view** (`HostView` / `DisplayView` / `PlayerView`) after every transition, roster change (`player_joined`/`roster_updated`), answer count change (`answer_submitted`, host+display only), and on attach/resume. Clients render purely from the latest view and use `serverNow` to estimate clock offset for timers. Player views are built per player (own `myAnswer`, `result` incl. `outcome` / `accuracy` / `correctSelected` / `correctTotal` / `wrongSelected`, `me.rank`, `feedback`). `PublicQuestion.imageDisplay` is the question's image framing from the snapshot (`null` = original look, e.g. snapshots published before image settings existed).
 - `kicked` `{ message }`.
 
 Rooms: `game:<sid>:host`, `game:<sid>:display`, `game:<sid>:players`, and per-player `player:<playerId>`. A player reconnecting on a new socket replaces the old binding (`connected` reflects ≥1 live socket). Late joiners are allowed (unless join locked) and start at 0. Players may also rejoin by resuming with their token after refresh (stored in `localStorage` key `rally:player:<sessionId>`, and `rally:lastSession:<pin>` → sessionId).
@@ -210,6 +226,12 @@ Original identity — **do not imitate any existing quiz product's branding** (n
 - Accessibility: semantic landmarks, labels on every input, visible focus rings, keyboard operation (drag-reorder has Move up/down buttons too), `aria-live` for timer milestones/results, alt text on all quiz images (editor requires/prompts alt text), `prefers-reduced-motion` disables non-essential animation.
 - States: every async view has loading, empty, and error states with a retry.
 - Projector views must be legible from the back of a room (prompt ≥ 40px at 1080p).
+
+### Themes (`shared/theme.ts`)
+Two looks: `classic` (the original design) and `christmas` (festive: snow, lights, Santa). Both must meet every rule above (contrast, colour + shape + letter tiles, reduced motion).
+- A viewer's **preference** is `auto` \| `classic` \| `christmas`, saved in `localStorage['rally:theme']`; without one the server default applies (`PublicConfig.defaultTheme`, env `DEFAULT_THEME`, default `auto`). `auto` = Christmas from 1 Dec to 6 Jan inclusive (`seasonalTheme()`), Classic otherwise, resolved in the browser on the viewer's local date. The resolved theme is set as `data-theme` on `<html>`.
+- A **live game** has one theme for everyone: launching sends the host's resolved theme in `POST /api/quizzes/:id/sessions`; it is stored in `game_sessions.theme` and sent in `SessionCreated`, `JoinLookup`, every `HostView` / `DisplayView` / `PlayerView` (`theme`) and `SessionListItem`, and survives restarts. Game pages apply the game's theme while mounted, overriding the viewer's preference.
+- CSS (`client/src/styles.css`): Classic tokens are the `@theme` defaults; `[data-theme="christmas"]` re-values them (keep colour tokens as hex). For browsers without `color-mix()`, the build step `scripts/lib/themeColorFallbacks.ts` (a Vite plugin) adds each theme's own static fallback for opacity-modifier colours such as `bg-stage-800/85`; Tailwind on its own only emits the Classic value.
 
 ## 10. Testing
 

@@ -14,6 +14,7 @@ import { Link, useBlocker, useNavigate, useParams, useSearchParams, type Blocker
 import type { QuestionType, SessionCreated, ValidationIssue } from '../../../../shared/types.ts';
 import { apiPost, errorMessage } from '../../lib/api.ts';
 import { useAuth } from '../../lib/auth.tsx';
+import { useTheme } from '../../lib/theme.tsx';
 import { QUESTION_TYPE_HINTS, QUESTION_TYPE_LABELS } from '../../game-ui/index.ts';
 import {
   AppShell,
@@ -62,6 +63,7 @@ export default function QuizEditorPage() {
   const navigate = useNavigate();
   const toast = useToast();
   const { user } = useAuth();
+  const { theme } = useTheme();
   const { engine, snapshot } = useQuizSync(quizId);
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -274,7 +276,8 @@ export default function QuizEditorPage() {
         }
         toast.info(`Published version ${outcome.version}`);
       }
-      const created = await apiPost<SessionCreated>(quizApi(quizId, '/sessions'), {});
+      // The game keeps the look the host sees right now; every player and the projector follow it.
+      const created = await apiPost<SessionCreated>(quizApi(quizId, '/sessions'), { theme });
       navigate(hostPath(created));
     } catch (err) {
       toast.error(errorMessage(err), { title: 'Couldn’t start the game' });

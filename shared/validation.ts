@@ -6,6 +6,7 @@
 import { z } from 'zod';
 import { CLIENT_ID_RE, DEFAULT_DURATION_SEC, DEFAULT_POINTS, LIMITS, MEDIA_KEY_RE, PIN_LENGTH, TRUE_FALSE_LABELS } from './constants.ts';
 import { newClientId } from './ids.ts';
+import { IMAGE_ZOOM, resolveImageDisplay } from './imageDisplay.ts';
 import type { QuestionOption, QuestionType, ValidationIssue } from './types.ts';
 
 // ---------------------------------------------------------------------------
@@ -106,6 +107,21 @@ export const questionOptionSchema = z.object({
   isCorrect: z.boolean(),
 });
 
+const imageFrameShape = {
+  fit: z.enum(['contain', 'cover']),
+  zoom: z.number().min(IMAGE_ZOOM.min).max(IMAGE_ZOOM.max),
+  x: z.number().min(0).max(100),
+  y: z.number().min(0).max(100),
+};
+
+/** Image framing for the big screen and phones (shared/imageDisplay.ts). */
+export const imageDisplaySchema = z
+  .object({
+    stage: z.object({ ...imageFrameShape, size: z.enum(['small', 'medium', 'large', 'xlarge']) }),
+    phone: z.object({ ...imageFrameShape, size: z.enum(['small', 'medium', 'large']), show: z.boolean() }),
+  })
+  .transform((d) => resolveImageDisplay(d));
+
 export const questionInputSchema = z
   .object({
     type: questionTypeSchema,
@@ -116,6 +132,8 @@ export const questionInputSchema = z
     points: z.number().int().min(LIMITS.minPoints).max(LIMITS.maxPoints),
     explanation: text(LIMITS.explanation),
     options: z.array(questionOptionSchema).max(LIMITS.maxOptions),
+    /** Omitted = keep the stored value; null = reset to the original look. */
+    imageDisplay: imageDisplaySchema.nullable().optional(),
     baseRevision: z.number().int().min(0),
   })
   .superRefine((q, ctx) => {
@@ -146,9 +164,13 @@ export const inviteCreateSchema = z.object({
   maxUses: z.number().int().min(1).max(LIMITS.maxInviteUses).nullable().default(null),
 });
 
+export const themeNameSchema = z.enum(['classic', 'christmas']);
+
 export const createSessionSchema = z.object({
   /** Defaults to the latest published version. */
   snapshotVersion: z.number().int().min(1).optional(),
+  /** Look for everyone in this game; defaults to the server's resolved default theme. */
+  theme: themeNameSchema.optional(),
 });
 
 // ---------------------------------------------------------------------------

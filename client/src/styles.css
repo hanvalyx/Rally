@@ -1,20 +1,54 @@
 /*
- * Rally design tokens + base styles (Tailwind CSS v4).
+ * Rally design tokens + base styles (Tailwind CSS v4) — two visual themes.
  *
- * Two surfaces share one indigo-navy hue family:
+ * The active theme is <html data-theme="classic|christmas">, set by lib/theme.tsx (the viewer's
+ * preference, or the game's theme on live-game pages). Token NAMES are the same in both themes;
+ * only the values change:
+ *   - CLASSIC (the default: `@theme` below, also used when data-theme is missing): Rally's original
+ *     indigo-navy look. Inter (UI) + Bricolage Grotesque (display), tight radii, "buzzer key" ledges,
+ *     an LED dot-grid stage.
+ *   - CHRISTMAS ("Butter & Holly"): butter-yellow paper, evergreen stage, holly red / gold accents,
+ *     Nunito (UI, numerals) + Fredoka (display), chunky claymorphism radii and shadows.
+ *     Overrides live in `[data-theme="christmas"]` blocks next to each classic definition.
+ *
+ * How re-theming works: Tailwind v4 emits colour / radius / font / easing / animation utilities as
+ * var(--token), so overriding the custom properties under [data-theme="christmas"] re-themes every
+ * utility. Two exceptions are handled here:
+ *   - Box-shadow utilities inline their theme value, so every --shadow-* token points at a
+ *     --rally-shadow-* custom property that each theme sets (`shadow-key` → var(--rally-shadow-key)).
+ *   - Custom utilities whose recipe differs (stage-bg, scoreboard, type-display) and base rules
+ *     (body, h1–h3) carry a `:where([data-theme="christmas"])` override with the same specificity.
+ * Colour utilities with an opacity modifier (bg-ink/10) use color-mix(var(--token)). Tailwind's static
+ * fallback for browsers without color-mix() is the classic value; the build step
+ * scripts/lib/themeColorFallbacks.ts (vite.config.ts) adds each theme's own static value next to it,
+ * read from the [data-theme] blocks below, so keep theme colour tokens as hex values.
+ * Use the `christmas:` / `classic:` variants for one-off differences in markup.
+ *
+ * Surfaces (both themes):
  *   - Authoring ("paper"): light, quiet, efficient. Ink text on paper/surface.
- *   - Stage: deep indigo with an LED-scoreboard dot grid. Wrap stage screens in
- *     <StageBackground> (or add `stage stage-bg`). Inside `.stage`, the `stage:`
- *     variant switches kit components to their dark-surface styles automatically.
- *     A light card rendered inside a stage gets `on-light` to opt back out (Card does this).
+ *   - Stage: a deep backdrop (`stage-bg`). Wrap stage screens in <StageBackground> (or add
+ *     `stage stage-bg`). Inside `.stage`, the `stage:` variant switches kit components to their
+ *     dark-surface styles automatically. A light card rendered inside a stage gets `on-light` to opt
+ *     back out (Card does this).
  *
- * Answer options A–F each have a colour + an original shape + a letter, so colour
- * is never the only cue. The palette was validated for colour-vision deficiency
- * (all pairs ΔE ≥ 11 in OKLab) and every tile text pairing is ≥ 5:1.
+ * Note: `cobalt` is the primary accent (links, focus ring on light): cobalt blue in Classic, HOLLY
+ * RED in Christmas (the name is historical). Informational states ("Updated by…", info badges, drop
+ * targets) use the separate `info` tokens (blue in both themes), so they never look like errors.
+ *
+ * Accessibility (both themes): every text pairing used by the kit is >= 4.5:1, input boundaries and
+ * the focus ring are >= 3:1. Answer options A–F each have a colour + an original shape + a letter, so
+ * colour is never the only cue. Classic: the palette was validated for colour-vision deficiency (all
+ * pairs ΔE >= 11 in OKLab) and every tile text pairing is >= 5:1. Christmas: the six fills are spread
+ * in lightness (OKLCH L 0.58 → 0.85) and every pair is >= 10 ΔE (OKLab ×100) under simulated
+ * protanopia, deuteranopia and tritanopia (Machado 2009), >= 21 with normal colour vision.
  */
 @import "tailwindcss";
+/* Classic type. (Browsers only download the font files a rendered page actually uses.) */
 @import "@fontsource-variable/bricolage-grotesque/standard.css"; /* wght 200–800 + wdth 75–100 */
 @import "@fontsource-variable/inter";
+/* Christmas type. */
+@import "@fontsource-variable/fredoka/standard.css"; /* wght 300–700 + wdth 75–125 */
+@import "@fontsource-variable/nunito"; /* wght 200–1000 */
 
 /*
  * Dark-surface variant: `stage:bg-white/10` applies inside .stage, except inside an .on-light
@@ -22,12 +56,22 @@
  */
 @custom-variant stage (&:where(.stage, .stage *):not(:where(.stage .on-light, .stage .on-light *)));
 
+/* Theme variants for one-off markup differences: `christmas:hidden`, `classic:rounded-full`. */
+@custom-variant christmas (&:where([data-theme="christmas"], [data-theme="christmas"] *));
+@custom-variant classic (&:where(:not([data-theme="christmas"], [data-theme="christmas"] *)));
+
+/* ========================================================================================
+ * CLASSIC tokens (the default). Every token of either theme is declared here so that its
+ * utilities exist; [data-theme="christmas"] below only re-values them.
+ * ======================================================================================== */
 @theme {
   /* ---- Type ---------------------------------------------------------------- */
   --font-sans: "Inter Variable", ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif;
   --font-display: "Bricolage Grotesque Variable", "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  /* Numerals (`font-numeric`): Classic draws them in condensed Bricolage, like `scoreboard`. */
+  --font-numeric: "Bricolage Grotesque Variable", "Inter Variable", ui-sans-serif, system-ui, sans-serif;
 
-  /* Projector sizes: legible from the back of a room (prompt >= 40px at 1080p). */
+  /* Projector sizes: legible from the back of a room (prompt >= 40px at 1080p). Same in both themes. */
   --text-stage-prompt: clamp(2.5rem, 1.1rem + 2.7vw, 4.75rem);
   --text-stage-prompt--line-height: 1.08;
   --text-stage-option: clamp(1.5rem, 0.8rem + 1.35vw, 2.6rem);
@@ -62,11 +106,14 @@
   --color-flare: #ffd23f;         /* spotlight yellow: primary CTA (with ink text), PIN, stage focus */
   --color-flare-strong: #f5bd00;  /* hover */
   --color-flare-soft: #fff3c4;
-  --color-cobalt: #2f5bea;        /* links, focus ring on light, info */
+  --color-cobalt: #2f5bea;        /* links, focus ring on light */
   --color-cobalt-strong: #2447c2; /* link text (7.6:1) */
   --color-cobalt-soft: #e6ecfd;
 
   /* ---- Status (always paired with an icon + text) -------------------------- */
+  /* Info = the original cobalt-strong blue: 6.5:1 on info-soft, 7.0:1 on paper, 7.6:1 on surface. */
+  --color-info: #2447c2;
+  --color-info-soft: #e6ecfd;
   --color-good: #0e7a54;
   --color-good-soft: #ddf5ea;
   --color-good-bright: #5ee6a0;   /* on stage */
@@ -97,19 +144,23 @@
   --radius-card: 1.25rem;
   --radius-sheet: 1.75rem;
 
-  /* ---- Shadows --------------------------------------------------------------- */
-  /* "Buzzer key": primary/secondary buttons sit on a solid ink ledge and press down. */
-  --shadow-key: 0 3px 0 0 var(--color-ink);
-  --shadow-key-pressed: 0 1px 0 0 var(--color-ink);
-  --shadow-key-stage: 0 4px 0 0 rgb(0 0 0 / 0.45);
-  --shadow-card: 0 1px 0 0 rgb(15 18 41 / 0.04), 0 10px 28px -16px rgb(15 18 41 / 0.28);
-  --shadow-pop: 0 24px 60px -18px rgb(10 13 32 / 0.55);
-  /* Answer tiles: an inner bottom ledge makes them read as physical keys. */
-  --shadow-tile: inset 0 -6px 0 0 rgb(0 0 0 / 0.2);
-  --shadow-tile-pressed: inset 0 -2px 0 0 rgb(0 0 0 / 0.2);
+  /* ---- Shadows: values per theme in --rally-shadow-* (see the theme blocks below) ---- */
+  --shadow-key: var(--rally-shadow-key);
+  --shadow-key-pressed: var(--rally-shadow-key-pressed);
+  --shadow-key-stage: var(--rally-shadow-key-stage);
+  --shadow-card: var(--rally-shadow-card);
+  --shadow-pop: var(--rally-shadow-pop);
+  --shadow-tile: var(--rally-shadow-tile);
+  --shadow-tile-pressed: var(--rally-shadow-tile-pressed);
+  --shadow-clay: var(--rally-shadow-clay);
+  --shadow-clay-stage: var(--rally-shadow-clay-stage);
+  /* A flare glow (winners, highlights): identical in both themes. */
+  --shadow-glow: 0 0 0 4px rgb(255 210 63 / 0.25), 0 0 36px 6px rgb(255 210 63 / 0.35);
 
   /* ---- Motion ---------------------------------------------------------------- */
   --ease-snap: cubic-bezier(0.2, 0.9, 0.25, 1.15);
+  /* "Bounce" is the theme's press/pop curve: Classic uses its snap curve. */
+  --ease-bounce: cubic-bezier(0.2, 0.9, 0.25, 1.15);
   --animate-pop-in: pop-in 420ms var(--ease-snap) both;
   --animate-rise: rise 700ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
   --animate-fade-in: fade-in 200ms ease-out both;
@@ -118,6 +169,12 @@
   --animate-urgent: urgent 1s ease-in-out infinite;
   --animate-confetti: confetti-fall var(--confetti-duration, 3.4s) linear var(--confetti-delay, 0s) both;
   --animate-shimmer: shimmer 1.4s ease-in-out infinite;
+  /* Festive motion (used by the Christmas decorations). Always gate with `motion-safe:`. */
+  --animate-squish: squish 420ms var(--ease-bounce) both;
+  --animate-bob: bob 3.2s ease-in-out infinite;
+  --animate-wiggle: wiggle 1.6s ease-in-out infinite;
+  --animate-twinkle: twinkle 2.4s ease-in-out var(--twinkle-delay, 0s) infinite;
+  --animate-snow-fall: snow-fall var(--snow-duration, 9s) linear var(--snow-delay, 0s) infinite;
 
   @keyframes pop-in {
     0% { opacity: 0; transform: scale(0.6); }
@@ -153,9 +210,171 @@
     0%, 100% { opacity: 1; }
     50% { opacity: 0.55; }
   }
+  @keyframes squish {
+    0% { transform: scale(1, 1); }
+    35% { transform: scale(1.08, 0.92); }
+    65% { transform: scale(0.96, 1.04); }
+    100% { transform: scale(1, 1); }
+  }
+  @keyframes bob {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-6px); }
+  }
+  @keyframes wiggle {
+    0%, 60%, 100% { transform: rotate(0deg); }
+    15% { transform: rotate(-12deg); }
+    30% { transform: rotate(10deg); }
+    45% { transform: rotate(-6deg); }
+  }
+  @keyframes twinkle {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.45; transform: scale(0.8); }
+  }
+  @keyframes snow-fall {
+    0% { opacity: 0; transform: translate3d(0, -10vh, 0); }
+    10% { opacity: 1; }
+    100% { opacity: 0.8; transform: translate3d(var(--snow-drift, 24px), 110vh, 0); }
+  }
 }
 
-/* Deep stage backdrop: base indigo, a soft overhead spotlight and an LED dot grid. */
+@layer theme {
+  /* ---- CLASSIC shadows ------------------------------------------------------- */
+  :root,
+  :host {
+    /* "Buzzer key": primary/secondary buttons sit on a solid ink ledge and press down. */
+    --rally-shadow-key: 0 3px 0 0 var(--color-ink);
+    --rally-shadow-key-pressed: 0 1px 0 0 var(--color-ink);
+    --rally-shadow-key-stage: 0 4px 0 0 rgb(0 0 0 / 0.45);
+    --rally-shadow-card: 0 1px 0 0 rgb(15 18 41 / 0.04), 0 10px 28px -16px rgb(15 18 41 / 0.28);
+    --rally-shadow-pop: 0 24px 60px -18px rgb(10 13 32 / 0.55);
+    /* Answer tiles: an inner bottom ledge makes them read as physical keys. */
+    --rally-shadow-tile: inset 0 -6px 0 0 rgb(0 0 0 / 0.2);
+    --rally-shadow-tile-pressed: inset 0 -2px 0 0 rgb(0 0 0 / 0.2);
+    /* Generic raised surfaces: Classic uses its card / stage-key shadows. */
+    --rally-shadow-clay: 0 1px 0 0 rgb(15 18 41 / 0.04), 0 10px 28px -16px rgb(15 18 41 / 0.28);
+    --rally-shadow-clay-stage: 0 4px 0 0 rgb(0 0 0 / 0.45);
+  }
+
+  /* ========================================================================================
+   * CHRISTMAS tokens — "Butter & Holly", classic Christmas edition: evergreen, holly red and
+   * gold (no cocoa/brown anywhere). A cosy, toy-like (claymorphism) festive theme:
+   *   - Authoring: bright butter-yellow pages, warm-white cards, dark pine text, holly-red
+   *     accents, gold buttons.
+   *   - Stage: a deep evergreen night with a warm gold glow from the top, a faint berry-red glow
+   *     in the lower-left corner, a soft vignette and a faint static snow texture.
+   * Typography: Fredoka (rounded display) for headings, Nunito for UI/body and for `scoreboard`
+   * numerals (Nunito's default figures are tabular, Fredoka's are proportional).
+   * ======================================================================================== */
+  [data-theme="christmas"] {
+    /* ---- Type ---------------------------------------------------------------- */
+    --font-sans: "Nunito Variable", "Nunito", ui-rounded, ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif;
+    --font-display: "Fredoka Variable", "Fredoka", "Nunito Variable", ui-rounded, ui-sans-serif, system-ui, sans-serif;
+    /* Numerals: tabular by default in Nunito, so scores/timers/PINs never jitter. */
+    --font-numeric: "Nunito Variable", "Nunito", ui-rounded, ui-sans-serif, system-ui, sans-serif;
+
+    /* ---- Neutrals (pine ink / butter-yellow paper) ---------------------------- */
+    --color-ink: #14261c;          /* dark pine: primary text on light (14.5:1 on paper, 15.7:1 on surface) */
+    --color-ink-muted: #3f5a4b;    /* secondary text: 6.9:1 on paper, 6.4:1 on stage-100 */
+    --color-ink-subtle: #4a6656;   /* tertiary text: 5.8:1 on paper, 6.3:1 on surface, 5.3:1 on stage-100 */
+    --color-paper: #fff6c4;        /* bright butter yellow: authoring page background */
+    --color-surface: #fffef7;      /* warm white: cards, inputs */
+    --color-line: #dee09f;         /* soft gold-green hairlines, card borders (decorative) */
+    --color-line-strong: #618658;  /* sage-holly input borders: 4.1:1 on surface, 3.8:1 on paper */
+
+    /* Stage: evergreen night. stage-100 doubles as a frosty-sage "chip" fill on light pages. */
+    --color-stage-50: #f3faf5;    /* snow white: main text on stage (>= 10.5:1 everywhere) */
+    --color-stage-100: #e3eee8;
+    --color-stage-200: #b7dac5;   /* body text on stage (>= 7.4:1 on stage-700…950 and the glow) */
+    --color-stage-300: #80ba9a;   /* muted text on stage (5.0:1 on stage-700, 6.4:1 on 800, 5.1:1 at glow peak) */
+    --color-stage-400: #56a17b;   /* placeholders (6.0:1 on stage-950); borders (4.6:1 on stage-800) */
+    --color-stage-500: #388662;   /* input borders on stage (3.3:1 on stage-800) */
+    --color-stage-600: #206749;
+    --color-stage-700: #13432f;   /* raised panels on stage */
+    --color-stage-800: #0b3022;   /* cards on stage */
+    --color-stage-900: #072318;   /* stage base */
+    --color-stage-950: #03160e;
+
+    /* ---- Brand --------------------------------------------------------------- */
+    --color-flare: #ffd23f;         /* bright gold: primary CTA (with ink text, 11:1), PIN, stage focus */
+    --color-flare-strong: #f5b800;  /* hover (ink 8.9:1) */
+    --color-flare-soft: #ffe89a;    /* soft gold notes (ink 13:1) */
+    --color-cobalt: #c62b3a;        /* HOLLY RED (historical name): white text 5.5:1, focus ring 5:1 on paper */
+    --color-cobalt-strong: #a11e2c; /* link text / hover (7.0:1 on paper, 6.4:1 on cobalt-soft) */
+    --color-cobalt-soft: #ffe5df;   /* blush tint (brand notes, menu focus) */
+
+    /* ---- Status (always paired with an icon + text) -------------------------- */
+    /* Info is a winter blue: OKLab ΔE ~27 from berry `bad`, ~30 from holly `cobalt`, ~19 from pine `good`. */
+    --color-info: #20519a;          /* 6.4:1 on info-soft, 7.1:1 on paper, 7.7:1 on surface */
+    --color-info-soft: #dfeafb;
+    --color-good: #136f46;          /* pine: 5.3:1 on good-soft, 5.7:1 on paper */
+    --color-good-soft: #d6f5d0;     /* fresh mint (ΔE 4.6 from the frosty stage-100 chip) */
+    --color-good-bright: #6fe3a2;   /* on stage (>= 7.1:1, also at the glow peak) */
+    --color-warn: #7d5400;          /* dark amber (needed for text contrast): 5.4:1 on warn-soft */
+    --color-warn-soft: #ffe4a0;
+    --color-bad: #a3162b;           /* deep berry (darker than holly): 7.1:1 on paper */
+    --color-bad-strong: #80101f;
+    --color-bad-soft: #fce1ea;      /* rose (cooler than the blush cobalt-soft) */
+    --color-bad-bright: #ff8a94;    /* on stage (4.98:1 on stage-700, 5.0:1 at the glow peak, 6.4:1 on stage-800) */
+
+    /* ---- Answer options A–F (fill / text on fill) ----------------------------- */
+    /* Fills are >= 3:1 against stage-800/900/950; on-opt text >= 4.6:1.             */
+    --color-opt-a: #d73640;  /* holly red      · L 0.58 (white 4.7:1, 3.1:1 on stage-800) */
+    --color-on-opt-a: #ffffff;
+    --color-opt-b: #3cba60;  /* bright evergreen · L 0.70 (5.7:1 on stage-800, ΔE 44 from it) */
+    --color-on-opt-b: #03160e;
+    --color-opt-c: #fbc818;  /* gold           · L 0.85 */
+    --color-on-opt-c: #03160e;
+    --color-opt-d: #58d0ff;  /* icy sky        · L 0.81 */
+    --color-on-opt-d: #03160e;
+    --color-opt-e: #ff8fb4;  /* candy pink     · L 0.78 */
+    --color-on-opt-e: #03160e;
+    --color-opt-f: #9070d2;  /* sugar plum     · L 0.62 */
+    --color-on-opt-f: #03160e;
+
+    /* ---- Radii — chunky & soft -------------------------------------------------- */
+    --radius-control: 1rem;
+    --radius-tile: 1.5rem;
+    --radius-card: 1.75rem;
+    --radius-sheet: 2.25rem;
+
+    /* ---- Shadows (clay: soft inset top highlight + chunky ledge/soft drop) ----- */
+    /* "Buzzer key": primary/secondary buttons sit on a 4px pine-ink ledge and press down 2px. */
+    --rally-shadow-key: inset 0 2px 0 0 rgb(255 255 255 / 0.5), 0 4px 0 0 var(--color-ink), 0 9px 16px -8px rgb(20 38 28 / 0.45);
+    --rally-shadow-key-pressed: inset 0 2px 0 0 rgb(255 255 255 / 0.35), 0 2px 0 0 var(--color-ink), 0 4px 8px -4px rgb(20 38 28 / 0.35);
+    --rally-shadow-key-stage: inset 0 2px 0 0 rgb(255 255 255 / 0.35), 0 4px 0 0 rgb(1 12 7 / 0.7), 0 12px 22px -10px rgb(0 0 0 / 0.6);
+    --rally-shadow-card: inset 0 2px 0 0 rgb(255 255 255 / 0.9), inset 0 -3px 0 0 rgb(222 224 159 / 0.35), 0 3px 0 0 rgb(196 195 117 / 0.3), 0 18px 34px -18px rgb(63 90 75 / 0.45);
+    --rally-shadow-pop: inset 0 1px 0 0 rgb(255 255 255 / 0.25), 0 6px 0 0 rgb(20 38 28 / 0.08), 0 28px 60px -20px rgb(7 35 24 / 0.6);
+    /* Answer tiles: glossy top highlight + inner bottom ledge make them read as squishy keys. */
+    --rally-shadow-tile: inset 0 4px 0 0 rgb(255 255 255 / 0.28), inset 0 -6px 0 0 rgb(0 0 0 / 0.18), 0 6px 16px -8px rgb(3 22 14 / 0.5);
+    --rally-shadow-tile-pressed: inset 0 2px 0 0 rgb(255 255 255 / 0.2), inset 0 -2px 0 0 rgb(0 0 0 / 0.18), 0 2px 6px -3px rgb(3 22 14 / 0.45);
+    /* Generic clay surfaces (chips, panels, mascot bubbles). */
+    --rally-shadow-clay: inset 0 3px 0 0 rgb(255 255 255 / 0.7), inset 0 -4px 0 0 rgb(20 38 28 / 0.08), 0 5px 0 0 rgb(196 195 117 / 0.35), 0 14px 28px -14px rgb(63 90 75 / 0.45);
+    --rally-shadow-clay-stage: inset 0 2px 0 0 rgb(255 255 255 / 0.1), inset 0 -4px 0 0 rgb(0 0 0 / 0.25), 0 12px 28px -14px rgb(0 0 0 / 0.7);
+
+    /* ---- Motion: soft bounce for presses/pops (use ~200ms for presses). ----------- */
+    --ease-snap: cubic-bezier(0.34, 1.56, 0.64, 1);
+    --ease-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
+    --animate-pop-in: pop-in 380ms var(--ease-snap) both;
+    /* Re-declared so they pick up this theme's curve (custom properties resolve var() where declared). */
+    --animate-squish: squish 420ms var(--ease-bounce) both;
+  }
+}
+
+/*
+ * Stage backdrop.
+ * CLASSIC: base indigo, a soft overhead spotlight and an LED dot grid.
+ * CHRISTMAS — evergreen night (layers listed top → bottom):
+ *   1–2. a warm GOLD glow from the top, centred just above the element, so the brightest on-screen
+ *        point (top centre ≈ #2d3f26) still keeps stage-300 text >= 5:1 and stage-50 >= 10:1;
+ *   3.   a faint BERRY-RED glow in the lower-left corner, drawn over the vignette. It is a cool,
+ *        blue-leaning berry on purpose: over the dark green its blue channel overtakes green within
+ *        the first ~half of the fade, so the corner reads as dark cranberry (#3d212b, hue 339°) and
+ *        fades through rose-grey (#332228 → #2a2425) straight to green, never through an
+ *        orange/brown hue (a warmer red here turned the corner muddy brown). Text there stays
+ *        well clear: stage-300 6.5:1, bad-bright 6.4:1, stage-50 13.6:1;
+ *   4.   a soft pine vignette;
+ *   5–7. a faint STATIC snow texture (three dot layers with coprime tile sizes, so no visible grid).
+ */
 @utility stage-bg {
   background-color: var(--color-stage-900);
   background-image:
@@ -163,6 +382,39 @@
     radial-gradient(ellipse 90% 60% at 50% -15%, rgb(47 91 234 / 0.32), transparent 72%),
     radial-gradient(circle at center, rgb(185 190 227 / 0.085) 1.1px, transparent 1.6px);
   background-size: 100% 100%, 100% 100%, 22px 22px;
+
+  :where([data-theme="christmas"]) & {
+    background-image:
+      radial-gradient(ellipse 70% 50% at 50% -12%, rgb(255 214 92 / 0.17), transparent 72%),
+      radial-gradient(ellipse 110% 65% at 50% -18%, rgb(255 240 170 / 0.07), transparent 75%),
+      radial-gradient(ellipse 60% 50% at 0% 100%, rgb(255 40 120 / 0.22), transparent 72%),
+      radial-gradient(ellipse 130% 110% at 50% 35%, transparent 58%, rgb(1 10 6 / 0.5) 100%),
+      radial-gradient(circle at 30% 40%, rgb(243 250 245 / 0.14) 1.2px, transparent 1.8px),
+      radial-gradient(circle at 70% 75%, rgb(243 250 245 / 0.1) 1px, transparent 1.6px),
+      radial-gradient(circle at 50% 50%, rgb(243 250 245 / 0.07) 1.6px, transparent 2.2px);
+    background-size: 100% 100%, 100% 100%, 100% 100%, 100% 100%, 47px 47px, 31px 31px, 89px 89px;
+  }
+}
+
+/*
+ * Falling snow: there is exactly one implementation, <Snowfall /> in game-ui/Festive.tsx
+ * (rendered by <StageBackground decorations> in the Christmas theme). Don't add a CSS snow layer here.
+ */
+
+/* Christmas: candy-cane stripes (holly red + snow white) for ribbons, hat trims, progress fills. Decorative only. */
+@utility candy-stripe {
+  background-image: repeating-linear-gradient(-45deg, var(--color-cobalt) 0 10px, var(--color-stage-50) 10px 20px);
+}
+
+/* Christmas: ribbon (holly red, snow white, pine green, snow white) for thin top-bar accents. Decorative only. */
+@utility holly-stripe {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    var(--color-cobalt) 0 9px,
+    var(--color-stage-50) 9px 13px,
+    var(--color-good) 13px 22px,
+    var(--color-stage-50) 22px 26px
+  );
 }
 
 /*
@@ -171,19 +423,38 @@
  * with a weight (font-bold / font-extrabold) and `scoreboard` with any tracking-* you like.
  */
 
-/* Big tabular numerals in condensed Bricolage (heavy): PINs, scores, timers, ranks. */
+/*
+ * Big tabular numerals: PINs, scores, timers, ranks, option letters.
+ * Classic: condensed heavy Bricolage. Christmas: chubby Nunito Black (Nunito's figures are tabular;
+ * no width axis, so the stretch is left to inheritance as before).
+ */
 @utility scoreboard {
   font-family: var(--font-display);
   font-variant-numeric: tabular-nums;
   font-stretch: 82%;
   font-weight: 800;
+
+  :where([data-theme="christmas"]) & {
+    font-family: var(--font-numeric);
+    font-stretch: inherit;
+    font-weight: 900;
+  }
 }
 
-/* Display headings: slightly condensed Bricolage with tight spacing. Add a font weight. */
+/*
+ * Display headings. Add a font weight.
+ * Classic: slightly condensed Bricolage with tight spacing. Christmas: rounded Fredoka, a hair
+ * condensed (Fredoka tops out at 700).
+ */
 @utility type-display {
   font-family: var(--font-display);
   font-stretch: 92%;
   letter-spacing: -0.02em;
+
+  :where([data-theme="christmas"]) & {
+    font-stretch: 96%;
+    letter-spacing: -0.01em;
+  }
 }
 
 @layer base {
@@ -196,15 +467,22 @@
     background-color: var(--color-paper);
     color: var(--color-ink);
     font-family: var(--font-sans);
-    font-feature-settings: "cv11", "ss01";
+    font-feature-settings: "cv11", "ss01"; /* Inter: open digits + alternate a (Classic only) */
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+  :where([data-theme="christmas"]) body {
+    font-feature-settings: inherit;
   }
   h1, h2, h3 {
     font-family: var(--font-display);
     font-stretch: 92%;
     letter-spacing: -0.015em;
     text-wrap: balance;
+  }
+  :where([data-theme="christmas"]) :is(h1, h2, h3) {
+    font-stretch: 96%;
+    letter-spacing: -0.005em;
   }
   p {
     text-wrap: pretty;
@@ -214,7 +492,10 @@
     color: var(--color-ink);
   }
 
-  /* One consistent, highly visible focus ring. Cobalt on light, flare on stage. */
+  /*
+   * One consistent, highly visible focus ring: `cobalt` on light (Classic blue, Christmas holly red,
+   * both >= 5:1 on paper), flare on stage (>= 7.8:1).
+   */
   :focus-visible {
     outline: 3px solid var(--color-cobalt);
     outline-offset: 2px;

@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { isThemePreference, type ThemePreference } from '../shared/theme.ts';
+import { logger } from './lib/log.ts';
 
 function int(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -12,6 +14,15 @@ function bool(name: string, fallback: boolean): boolean {
   const raw = process.env[name];
   if (raw === undefined || raw === '') return fallback;
   return raw === '1' || raw.toLowerCase() === 'true';
+}
+
+/** DEFAULT_THEME: auto | classic | christmas (case-insensitive). Empty → 'auto'; anything else → 'auto' + a warning. */
+export function parseDefaultTheme(raw: string | undefined): ThemePreference {
+  const value = (raw ?? '').trim().toLowerCase();
+  if (value === '') return 'auto';
+  if (isThemePreference(value)) return value;
+  logger.warn('invalid DEFAULT_THEME, using auto', { value: raw, allowed: ['auto', 'classic', 'christmas'] });
+  return 'auto';
 }
 
 export interface AppConfig {
@@ -43,6 +54,11 @@ export interface AppConfig {
   signupCode: string;
   /** Edge-proxy header holding the real client IP (e.g. cf-connecting-ip); '' = use trustProxy. */
   clientIpHeader: string;
+  /**
+   * Look for viewers with no saved preference (GET /api/config) and for live games started without
+   * an explicit theme. 'auto' = Christmas from 1 Dec to 6 Jan, else Classic (shared/theme.ts).
+   */
+  defaultTheme: ThemePreference;
 }
 
 /**
@@ -81,6 +97,8 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     trustProxy: int('TRUST_PROXY', 0),
     signupCode: (process.env.SIGNUP_CODE ?? '').trim(),
     clientIpHeader: (process.env.CLIENT_IP_HEADER ?? '').trim().toLowerCase(),
+    // An override skips the env var entirely (no warning for a bad DEFAULT_THEME the caller replaces).
+    defaultTheme: overrides.defaultTheme ?? parseDefaultTheme(process.env.DEFAULT_THEME),
   };
   return { ...base, ...overrides };
 }

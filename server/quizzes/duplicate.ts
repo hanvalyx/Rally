@@ -118,6 +118,8 @@ export async function duplicateQuiz(ctx: AppContext, sourceQuizId: string, userI
               durationSec: q.durationSec,
               points: q.points,
               explanation: q.explanation,
+              // Framing travels with the picture (dropped with it if the file was missing).
+              imageDisplay: q.imageDisplay,
               options: q.options.map((o) => ({ ...o, id: newId(), imageKey: remap(o.imageKey) })),
             },
           });

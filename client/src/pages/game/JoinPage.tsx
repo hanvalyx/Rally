@@ -14,11 +14,12 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useParams } from 'react-router';
-import type { JoinLookup, PlayerView } from '../../../../shared/types.ts';
+import type { JoinLookup, PlayerView, ThemeName } from '../../../../shared/types.ts';
 import { pinSchema } from '../../../../shared/validation.ts';
 import { ApiError, apiGet, errorMessage } from '../../lib/api.ts';
 import { isAckError, newClientId, useGameConnection, type GameClientError } from '../../lib/gameClient.ts';
-import { ConnectionBanner, PlayerStatusBar, StageBackground } from '../../game-ui/index.ts';
+import { useGameTheme } from '../../lib/theme.tsx';
+import { ConnectionBanner, decorationsForPhase, outcomeSummary, PlayerStatusBar, StageBackground } from '../../game-ui/index.ts';
 import { Button, formatNumber, formatOrdinal, IconRefresh, Spinner } from '../../ui/index.ts';
 import {
   AnswerScreen,
@@ -107,6 +108,8 @@ function JoinFlow({ pin }: { pin: string }) {
   const [selection, setSelection] = useState<string[]>([]);
   const [submission, setSubmissionState] = useState<Submission | null>(null);
   const [announcement, setAnnouncement] = useState('');
+  /** The game's theme as last seen (lookup, then views), kept for the kicked / ended screens. */
+  const [gameTheme, setGameTheme] = useState<ThemeName | null>(null);
 
   // Refs mirror state for socket callbacks (which outlive renders).
   const stageRef = useRef<Stage>(stage);
@@ -143,6 +146,14 @@ function JoinFlow({ pin }: { pin: string }) {
   const online = game.status === 'online';
   const view = stage.kind === 'playing' ? game.view : null;
 
+  // Show the game's look (chosen by the host): from the PIN lookup before joining, then from the
+  // live view. Without either (still looking up, unknown PIN) the viewer's own theme applies.
+  const viewTheme = view?.theme ?? null;
+  useEffect(() => {
+    if (viewTheme) setGameTheme(viewTheme);
+  }, [viewTheme]);
+  useGameTheme(viewTheme ?? gameTheme);
+
   // ---------------------------------------------------------------- lookup
 
   useEffect(() => {
@@ -160,6 +171,7 @@ function JoinFlow({ pin }: { pin: string }) {
         else problem = { reason: 'error', message: errorMessage(err) };
       }
       if (cancelled) return;
+      if (lookup) setGameTheme(lookup.theme);
 
       if (stored) {
         if (lookup && lookup.sessionId !== stored.sessionId) {
@@ -395,7 +407,10 @@ function JoinFlow({ pin }: { pin: string }) {
         const kind = revealKind(view);
         const pts = formatNumber(view.result?.pointsAwarded ?? 0);
         if (kind === 'correct') setAnnouncement(`Correct! You earned ${pts} points.`);
-        else if (kind === 'incorrect') setAnnouncement('Not quite. No points this time.');
+        else if (kind === 'partial' && view.result) {
+          const { detail } = outcomeSummary(view.result);
+          setAnnouncement(`Partly right${detail ? `: ${detail}` : ''}. You earned ${pts} points.`);
+        } else if (kind === 'incorrect') setAnnouncement('Not quite. No points this time.');
         else if (kind === 'none') setAnnouncement('No answer this time.');
         else if (kind === 'poll') setAnnouncement('Thanks for voting!');
         break;
@@ -572,7 +587,7 @@ function JoinFlow({ pin }: { pin: string }) {
   const showBanner = stage.kind === 'playing' || stage.kind === 'resuming' || stage.kind === 'nickname';
 
   return (
-    <StageBackground className="flex flex-col">
+    <StageBackground decorations={decorationsForPhase(view?.phase)} className="flex flex-col">
       {showStatusBar && view ? (
         <PlayerStatusBar
           nickname={view.me.nickname}

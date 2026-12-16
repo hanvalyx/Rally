@@ -4,8 +4,9 @@
  */
 import type { DB } from '../db/db.ts';
 import { all, one, run } from '../db/db.ts';
-import { rankPlayers } from '../../shared/scoring.ts';
-import type { GamePhase, QuizSnapshot, SessionStatus } from '../../shared/types.ts';
+import { EMPTY_STREAK, nextStreak, rankPlayers, type StreakState } from '../../shared/scoring.ts';
+import { isThemeName } from '../../shared/theme.ts';
+import type { AnswerOutcome, GamePhase, QuestionType, QuizSnapshot, SessionStatus, ThemeName } from '../../shared/types.ts';
 import type { AnswerRecord, SessionState } from './model.ts';
 
 // ---------------------------------------------------------------------------
@@ -31,6 +32,13 @@ export interface SessionRow {
   updated_at: number;
   started_at: number | null;
   ended_at: number | null;
+  /** Migration 004; CHECK-constrained to the ThemeName values. */
+  theme: ThemeName;
+}
+
+/** The session's stored theme (falls back to 'classic', the look every pre-theme session had). */
+export function rowTheme(row: { theme?: unknown }): ThemeName {
+  return isThemeName(row.theme) ? row.theme : 'classic';
 }
 
 export interface PlayerRow {
@@ -53,7 +61,11 @@ export interface ScoreEventRow {
   reason: ScoreReason;
 }
 
-export type ScoreReason = 'correct' | 'incorrect' | 'no_answer' | 'poll';
+/**
+ * score_events.reason: the answer's outcome ('partial' since migration 005). The CHECK constraint
+ * also allows 'manual', which is reserved and never written.
+ */
+export type ScoreReason = AnswerOutcome;
 
 interface AnswerRow {
   player_id: string;
@@ -63,6 +75,8 @@ interface AnswerRow {
   received_at: number;
   response_ms: number;
   is_correct: number | null;
+  /** Migration 005; NULL for polls and for answers stored before partial credit existed. */
+  accuracy: number | null;
   awarded_points: number;
 }
 
@@ -155,17 +169,18 @@ export function rowToState(row: SessionRow): SessionState {
 /** Inserts a new LOBBY session. Throws a UNIQUE violation when the PIN is taken by an active session. */
 export function insertSessionRow(
   db: DB,
-  s: { id: string; snapshotId: string; quizId: string; hostId: string; pin: string; now: number },
+  s: { id: string; snapshotId: string; quizId: string; hostId: string; pin: string; theme: ThemeName; now: number },
 ): void {
   run(
     db,
-    `INSERT INTO game_sessions (id, snapshot_id, quiz_id, host_id, pin, phase, status, current_index, join_locked, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, 'LOBBY', 'active', -1, 0, ?, ?)`,
+    `INSERT INTO game_sessions (id, snapshot_id, quiz_id, host_id, pin, theme, phase, status, current_index, join_locked, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'LOBBY', 'active', -1, 0, ?, ?)`,
     s.id,
     s.snapshotId,
     s.quizId,
     s.hostId,
     s.pin,
+    s.theme,
     s.now,
     s.now,
   );
@@ -251,6 +266,8 @@ function answerFromRow(r: AnswerRow): AnswerRecord {
     receivedAt: r.received_at,
     responseMs: r.response_ms,
     correct: r.is_correct === null ? null : r.is_correct === 1,
+    // Older answers were all-or-nothing: is_correct alone says how much credit they earned.
+    accuracy: r.accuracy ?? (r.is_correct === null ? null : r.is_correct === 1 ? 1 : 0),
     points: r.awarded_points,
   };
 }
@@ -258,7 +275,7 @@ function answerFromRow(r: AnswerRow): AnswerRecord {
 export function loadAnswers(db: DB, sessionId: string, questionIndex: number): AnswerRecord[] {
   return all<AnswerRow>(
     db,
-    `SELECT player_id, question_index, selected_option_ids, submission_id, received_at, response_ms, is_correct, awarded_points
+    `SELECT player_id, question_index, selected_option_ids, submission_id, received_at, response_ms, is_correct, accuracy, awarded_points
      FROM answers WHERE session_id = ? AND question_index = ?`,
     sessionId,
     questionIndex,
@@ -268,7 +285,7 @@ export function loadAnswers(db: DB, sessionId: string, questionIndex: number): A
 export function loadAllAnswers(db: DB, sessionId: string): AnswerRecord[] {
   return all<AnswerRow>(
     db,
-    `SELECT player_id, question_index, selected_option_ids, submission_id, received_at, response_ms, is_correct, awarded_points
+    `SELECT player_id, question_index, selected_option_ids, submission_id, received_at, response_ms, is_correct, accuracy, awarded_points
      FROM answers WHERE session_id = ? ORDER BY question_index, received_at`,
     sessionId,
   ).map(answerFromRow);
@@ -279,8 +296,8 @@ export function insertAnswerRow(db: DB, sessionId: string, questionId: string, a
   run(
     db,
     `INSERT INTO answers (id, session_id, question_index, question_id, player_id, selected_option_ids, submission_id,
-       received_at, response_ms, is_correct, awarded_points)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       received_at, response_ms, is_correct, accuracy, awarded_points)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id,
     sessionId,
     a.questionIndex,
@@ -291,6 +308,7 @@ export function insertAnswerRow(db: DB, sessionId: string, questionId: string, a
     a.receivedAt,
     a.responseMs,
     a.correct === null ? null : a.correct ? 1 : 0,
+    a.accuracy,
     a.points,
   );
 }
@@ -378,4 +396,26 @@ export function rankHistory(
   const previousRanks = new Map<string, number>();
   for (const r of rankPlayers(before)) previousRanks.set(r.playerId, r.rank);
   return { previousRanks, lastPoints };
+}
+
+/**
+ * Rebuilds every player's answer streak (not stored as columns) from the score audit trail,
+ * replaying the live rule (nextStreak) question by question: 'correct' extends a streak; 'partial',
+ * 'incorrect' and 'no_answer' end it; poll questions (by snapshot type) are skipped. `streakLost`
+ * describes the latest locked question only, so it is cleared for anyone without an event there.
+ */
+export function streakHistory(
+  events: readonly ScoreEventRow[],
+  questionType: (index: number) => QuestionType | undefined,
+  lastLockedIndex: number,
+): Map<string, StreakState> {
+  const out = new Map<string, StreakState>();
+  const lastIndex = new Map<string, number>();
+  for (const e of [...events].sort((a, b) => a.question_index - b.question_index)) {
+    const type = questionType(e.question_index) ?? (e.reason === 'poll' ? 'poll' : 'single');
+    out.set(e.player_id, nextStreak(out.get(e.player_id) ?? EMPTY_STREAK, type, e.reason));
+    lastIndex.set(e.player_id, e.question_index);
+  }
+  for (const [id, s] of out) if (s.streakLost !== 0 && lastIndex.get(id) !== lastLockedIndex) out.set(id, { ...s, streakLost: 0 });
+  return out;
 }

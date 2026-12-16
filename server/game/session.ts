@@ -14,7 +14,7 @@ import { newId, randomToken, safeEqual, sha256 } from '../lib/crypto.ts';
 import { logger } from '../lib/log.ts';
 import { ANSWER_GRACE_MS, LIMITS } from '../../shared/constants.ts';
 import { isTerminal, nextPhase, type GameAction } from '../../shared/machine.ts';
-import { computePoints, isAnswerCorrect, rankPlayers } from '../../shared/scoring.ts';
+import { nextStreak, rankPlayers, scoreAnswer } from '../../shared/scoring.ts';
 import { nicknameKey } from '../../shared/validation.ts';
 import type {
   AnswerAck,
@@ -28,8 +28,10 @@ import type {
   SnapshotQuestion,
   SocketAck,
   SocketError,
+  ThemeName,
 } from '../../shared/types.ts';
 import {
+  answerOutcome,
   invalidPlayerToken,
   rooms,
   SLOW_OP_MS,
@@ -50,7 +52,6 @@ import {
   updatePlayerToken,
   writeScores,
   type ScoreCommit,
-  type ScoreReason,
 } from './repo.ts';
 import { correctOptionIds, createViewSet, type ViewSet } from './views.ts';
 
@@ -74,6 +75,8 @@ export interface GameSessionInit {
   quizId: string;
   hostId: string;
   pin: string;
+  /** Look for everyone in this game (game_sessions.theme), fixed at creation. */
+  theme: ThemeName;
   snapshotId: string;
   snapshot: QuizSnapshot;
   createdAt: number;
@@ -111,6 +114,8 @@ export class GameSession {
   readonly quizId: string;
   readonly hostId: string;
   readonly pin: string;
+  /** Look for everyone in this game; copied into every view (StageView.theme / PlayerView.theme). */
+  readonly theme: ThemeName;
   readonly snapshotId: string;
   /** Shared (read-only) with every other in-memory session of the same snapshot. */
   readonly snapshot: QuizSnapshot;
@@ -141,6 +146,7 @@ export class GameSession {
     this.quizId = init.quizId;
     this.hostId = init.hostId;
     this.pin = init.pin;
+    this.theme = init.theme;
     this.snapshotId = init.snapshotId;
     this.snapshot = init.snapshot;
     this.createdAt = init.createdAt;
@@ -410,8 +416,9 @@ export class GameSession {
       const results = active.map((p) => {
         const a = this.answers.get(p.id);
         const delta = a?.points ?? 0;
-        const reason: ScoreReason = !a ? 'no_answer' : q.type === 'poll' ? 'poll' : a.correct ? 'correct' : 'incorrect';
-        return { p, delta, reason, total: p.score + delta };
+        // 'correct' (fully) / 'partial' (multi-select partial credit) / 'incorrect' / 'no_answer' / 'poll'.
+        const reason = answerOutcome(q.type, a);
+        return { p, delta, reason, total: p.score + delta, streak: nextStreak(p, q.type, reason) };
       });
       const ranks = new Map(
         rankPlayers(results.map((r) => ({ playerId: r.p.id, nickname: r.p.nickname, score: r.total }))).map((r) => [r.playerId, r.rank]),
@@ -438,6 +445,9 @@ export class GameSession {
         r.p.previousRank = r.p.lastRank;
         r.p.lastRank = ranks.get(r.p.id)!;
         r.p.lastPoints = r.delta;
+        r.p.streak = r.streak.streak;
+        r.p.bestStreak = r.streak.bestStreak;
+        r.p.streakLost = r.streak.streakLost;
       }
       this.lastLockedIndex = index;
       this.broadcast('question_closed');
@@ -582,6 +592,9 @@ export class GameSession {
       lastRank: null,
       previousRank: null,
       lastPoints: 0,
+      streak: 0,
+      bestStreak: 0,
+      streakLost: 0,
       kicked: false,
       joinedAt: now,
       sockets: new Set([socketId]),
@@ -717,8 +730,16 @@ export class GameSession {
     }
 
     const responseMs = Math.max(0, Math.min(now, deadline) - openedAt);
-    const correct = isAnswerCorrect(q.type, ids, correctOptionIds(q));
-    const points = computePoints({ basePoints: q.points, durationMs: q.durationSec * 1000, responseMs, correct });
+    // Judged and scored now (stored immediately), revealed only at REVEAL. Multi-select earns partial credit.
+    const scored = scoreAnswer({
+      type: q.type,
+      selectedIds: ids,
+      correctIds: correctOptionIds(q),
+      optionCount: q.options.length,
+      basePoints: q.points,
+      durationMs: q.durationSec * 1000,
+      responseMs,
+    });
     const record: AnswerRecord = {
       playerId,
       questionIndex: index,
@@ -726,8 +747,9 @@ export class GameSession {
       submissionId: req.submissionId,
       receivedAt: now,
       responseMs,
-      correct,
-      points,
+      correct: scored.outcome === 'poll' ? null : scored.outcome === 'correct',
+      accuracy: scored.outcome === 'poll' ? null : scored.accuracy,
+      points: scored.points,
     };
     try {
       insertAnswerRow(this.deps.db, this.id, q.id, record, newId());

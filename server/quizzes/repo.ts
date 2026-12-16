@@ -8,7 +8,9 @@ import type { DB } from '../db/db.ts';
 import { all, one, run } from '../db/db.ts';
 import { HttpError } from '../lib/http.ts';
 import { LIMITS } from '../../shared/constants.ts';
+import { isDefaultImageDisplay, resolveImageDisplay } from '../../shared/imageDisplay.ts';
 import type {
+  ImageDisplay,
   Question,
   QuestionOption,
   QuestionType,
@@ -48,6 +50,8 @@ export interface QuestionRow {
   duration_sec: number;
   points: number;
   explanation: string;
+  /** JSON ImageDisplay (migration 005); NULL = the original look. */
+  image_display: string | null;
   revision: number;
   updated_by: string | null;
   created_at: number;
@@ -78,6 +82,8 @@ export interface QuestionContent {
   points: number;
   explanation: string;
   options: QuestionOption[];
+  /** Image framing; omitted / null = the original look. Stored as null when there is no image. */
+  imageDisplay?: ImageDisplay | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -98,6 +104,45 @@ export function toOption(row: OptionRow): QuestionOption {
   };
 }
 
+/**
+ * questions.image_display -> ImageDisplay. NULL, unreadable JSON and settings equal to the
+ * original look all come back as null, so existing questions are untouched.
+ */
+export function parseImageDisplay(json: string | null | undefined): ImageDisplay | null {
+  if (!json) return null;
+  try {
+    const raw: unknown = JSON.parse(json);
+    if (!raw || typeof raw !== 'object') return null;
+    const d = resolveImageDisplay(raw as Parameters<typeof resolveImageDisplay>[0]);
+    return isDefaultImageDisplay(d) ? null : d;
+  } catch {
+    return null;
+  }
+}
+
+/** ImageDisplay -> questions.image_display: null for the original look (or no settings). */
+export function serializeImageDisplay(d: ImageDisplay | null | undefined): string | null {
+  if (!d || isDefaultImageDisplay(d)) return null;
+  return JSON.stringify(resolveImageDisplay(d));
+}
+
+/**
+ * image_display to store on a question PUT:
+ *  - no image -> null (the settings belong to a picture);
+ *  - imageDisplay omitted (an older client) -> keep the stored value, unless the picture was
+ *    replaced (framing made for another picture would crop the new one oddly) -> null;
+ *  - null -> null (reset to the original look);
+ *  - object -> stored resolved (null when it equals the original look).
+ */
+export function nextImageDisplayColumn(
+  stored: Pick<QuestionRow, 'image_key' | 'image_display'>,
+  input: { imageKey: string | null; imageDisplay?: ImageDisplay | null },
+): string | null {
+  if (!input.imageKey) return null;
+  if (input.imageDisplay === undefined) return input.imageKey === stored.image_key ? (stored.image_display ?? null) : null;
+  return serializeImageDisplay(input.imageDisplay);
+}
+
 function toQuestion(row: QuestionRowWithAuthor, options: QuestionOption[]): Question {
   return {
     id: row.id,
@@ -108,6 +153,7 @@ function toQuestion(row: QuestionRowWithAuthor, options: QuestionOption[]): Ques
     durationSec: row.duration_sec,
     points: row.points,
     explanation: row.explanation,
+    imageDisplay: row.image_key ? parseImageDisplay(row.image_display) : null,
     revision: row.revision,
     position: row.position,
     options,
@@ -284,8 +330,8 @@ export function insertQuestion(
   run(
     db,
     `INSERT INTO questions (id, quiz_id, position, type, prompt, image_key, image_alt, duration_sec, points, explanation,
-                            revision, updated_by, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+                            image_display, revision, updated_by, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
     id,
     quizId,
     position,
@@ -296,6 +342,7 @@ export function insertQuestion(
     c.durationSec,
     c.points,
     c.explanation,
+    c.imageKey ? serializeImageDisplay(c.imageDisplay) : null,
     userId,
     now,
     now,

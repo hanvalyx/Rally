@@ -1,0 +1,273 @@
+/*
+ * Festive decorations ("Butter & Holly" holiday theme, classic red / green / gold edition) —
+ * styles for client/src/game-ui/Festive.tsx. They sit on the evergreen stage, so the artwork
+ * colours are chosen to pop against pine: red, gold, bright green and warm-white bulbs on brass
+ * caps, icy-white snow, a gold stitch.
+ *
+ * Rules every decoration here follows:
+ *   - Purely decorative: aria-hidden in markup, pointer-events: none here, always behind content.
+ *   - Animations touch transform/opacity only (compositor-friendly on old phones).
+ *   - Motion is opt-in: every animation lives inside (prefers-reduced-motion: no-preference).
+ *     With reduced motion, snow becomes a few still flakes, lights glow steadily and Twinkle
+ *     stands still. The base (un-animated) state is always a sensible static picture.
+ *
+ * Plain CSS on purpose (no Tailwind directives) so it can be imported from a component.
+ * Colours come from theme tokens where they exist; the ornament palette is local artwork.
+ *
+ * Everything sits in the `components` cascade layer (declared by Tailwind in styles.css), so
+ * Tailwind utilities passed via className (hidden, block, w-*, h-*) still win over these defaults.
+ */
+
+@layer components {
+  /* ---- Shared ---------------------------------------------------------------- */
+
+  .festive-layer {
+    position: absolute;
+    inset: 0;
+    z-index: -1; /* behind every child of an `isolate` parent (StageBackground) */
+    /* Grid/flex parents with place-items-center must not shrink-wrap this layer. */
+    justify-self: stretch;
+    align-self: stretch;
+    overflow: hidden;
+    pointer-events: none;
+    contain: layout paint;
+  }
+
+  /* ---- Snowfall ---------------------------------------------------------------- */
+
+  .festive-snow {
+    --festive-snow: #ffffff;
+    --festive-snow-halo: rgb(226 244 255 / 0.55); /* icy blue-white rim */
+    position: absolute;
+    inset: 0;
+    max-height: 100dvh; /* tall scrolling pages: snow stays in the first screenful */
+    overflow: hidden;
+    pointer-events: none;
+    contain: strict;
+  }
+
+  /* Each flake is a full-height column (so % translations span the container), drawn at its top. */
+  .festive-flake {
+    position: absolute;
+    top: 0;
+    left: var(--flake-x, 50%);
+    width: var(--flake-size, 6px);
+    height: 100%;
+    transform: translate3d(0, var(--flake-rest, 40%), 0);
+  }
+
+  .festive-flake::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: var(--flake-size, 6px);
+    height: var(--flake-size, 6px);
+    border-radius: 9999px;
+    background: radial-gradient(circle at 38% 35%, var(--festive-snow) 0 42%, var(--festive-snow-halo) 62%, transparent 72%);
+    opacity: var(--flake-o, 0.6);
+  }
+
+  @keyframes festive-fall {
+    0% { transform: translate3d(0, calc(var(--flake-size, 6px) * -2), 0); }
+    25% { transform: translate3d(var(--flake-sway, 16px), 25%, 0); }
+    50% { transform: translate3d(0, 50%, 0); }
+    75% { transform: translate3d(calc(var(--flake-sway, 16px) * -1), 75%, 0); }
+    100% { transform: translate3d(0, 100%, 0); }
+  }
+
+  /* ---- String lights ----------------------------------------------------------- */
+
+  .festive-lights {
+    /* Compact on purpose: the whole garland ends ~20px (phones) / ~26px (wider) from the top, above
+       the text line of the top bars (StageTopBar, JoinHeader, PlayerStatusBar). */
+    --lights-h: 16px; /* wire height; bulbs hang from its dips */
+    --bulb-w: 9px;
+    --bulb-h: 14px;
+    /* Wire: a lighter holly green than the pine stage so the garland still reads (4:1 on stage-900). */
+    --festive-wire: #4a8a56;
+    --festive-cap: #e0b83e;    /* brass caps: visible on pine, unlike green ones */
+    /* Bulbs cycle 1→5, so neighbours never share a colour (5 sits between white and red). */
+    --festive-bulb-1: #ff4d5e; /* holly red */
+    --festive-bulb-2: #ffd23f; /* gold */
+    --festive-bulb-3: #3fd67a; /* bright Christmas green */
+    --festive-bulb-4: #fff6dc; /* warm white */
+    --festive-bulb-5: #ffb33a; /* amber gold */
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: calc(var(--lights-h) + var(--bulb-h) + 12px);
+    overflow: hidden;
+    pointer-events: none;
+    opacity: 0.88;
+  }
+
+  @media (min-width: 640px) {
+    .festive-lights {
+      --lights-h: 22px;
+      --bulb-w: 11px;
+      --bulb-h: 17px;
+    }
+  }
+
+  .festive-lights__set {
+    position: absolute;
+    inset: 0;
+  }
+
+  /* Phones get the short string, wider screens the long one (only one is ever rendered/animated). */
+  .festive-lights__set--wide { display: none; }
+  @media (min-width: 640px) {
+    .festive-lights__set--narrow { display: none; }
+    .festive-lights__set--wide { display: block; }
+  }
+
+  .festive-lights__wire {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: var(--lights-h);
+    overflow: visible;
+    fill: none;
+    stroke: var(--festive-wire);
+    stroke-width: 2;
+    stroke-linecap: round;
+  }
+
+  .festive-lights__wire path {
+    vector-effect: non-scaling-stroke;
+  }
+
+  .festive-bulb {
+    position: absolute;
+    /* The wire dips to half its height at each bulb; the socket overlaps the wire slightly. */
+    top: calc(var(--lights-h) / 2 - 2px);
+    width: var(--bulb-w);
+    height: var(--bulb-h);
+    margin-left: calc(var(--bulb-w) / -2);
+    transform: rotate(var(--bulb-tilt, 0deg));
+    transform-origin: 50% 0;
+  }
+
+  .festive-bulb svg {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+  }
+
+  .festive-bulb__cap { fill: var(--festive-cap); }
+  .festive-bulb__glass { fill: var(--bulb); }
+  .festive-bulb__shine { fill: #ffffff; opacity: 0.65; }
+
+  /* Soft glow behind each bulb (steady by default; twinkles with motion allowed). */
+  .festive-bulb::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 62%;
+    width: calc(var(--bulb-w) * 2.6);
+    height: calc(var(--bulb-w) * 2.6);
+    border-radius: 9999px;
+    transform: translate(-50%, -50%);
+    background: radial-gradient(circle, color-mix(in srgb, var(--bulb) 75%, transparent) 0%, transparent 68%);
+    opacity: 0.5;
+  }
+
+  @keyframes festive-glow {
+    0%, 100% { opacity: 0.2; }
+    50% { opacity: 0.85; }
+  }
+
+  /* ---- Twinkle (mascot) ---------------------------------------------------------- */
+
+  .festive-twinkle {
+    display: block;
+    flex-shrink: 0;
+    overflow: visible;
+    pointer-events: none;
+    user-select: none;
+  }
+
+  @keyframes festive-sway {
+    0%, 100% { transform: rotate(-5deg); }
+    50% { transform: rotate(5deg); }
+  }
+
+  @keyframes festive-hop {
+    0%, 60%, 100% { transform: translateY(0) scale(1, 1); }
+    14% { transform: translateY(0) scale(1.05, 0.95); }
+    32% { transform: translateY(-9%) scale(0.97, 1.04); }
+    48% { transform: translateY(0) scale(1.04, 0.96); }
+  }
+
+  @keyframes festive-pop {
+    0% { opacity: 0; transform: scale(0.4); }
+    100% { opacity: 1; transform: scale(1); }
+  }
+
+  /* ---- Holly sprig & festive frame ------------------------------------------------ */
+
+  .festive-holly {
+    display: block;
+    flex-shrink: 0;
+    overflow: visible;
+    pointer-events: none;
+  }
+
+  /* A stitched, felt-ornament border just inside a rounded panel (add to a `relative` element). */
+  .festive-stitch::after {
+    content: "";
+    position: absolute;
+    inset: 10px;
+    border: 2px dashed rgb(255 210 63 / 0.32);
+    border-radius: inherit;
+    pointer-events: none;
+  }
+
+  /* ---- Motion (opt-in) ------------------------------------------------------------ */
+
+  @media (prefers-reduced-motion: no-preference) {
+    .festive-flake {
+      animation: festive-fall var(--flake-dur, 12s) linear var(--flake-delay, 0s) infinite;
+    }
+
+    .festive-bulb::before {
+      animation: festive-glow var(--bulb-dur, 2.6s) ease-in-out var(--bulb-delay, 0s) infinite;
+    }
+
+    .festive-twinkle--wave.festive-twinkle--animated {
+      transform-origin: 50% 88%;
+      animation: festive-sway 2.8s ease-in-out infinite;
+    }
+
+    .festive-twinkle--cheer.festive-twinkle--animated {
+      transform-origin: 50% 100%;
+      animation: festive-hop 1.8s ease-in-out infinite;
+    }
+
+    /* Wrapper entrance with the theme's soft bounce (pair with an inline animation-delay). */
+    .festive-pop {
+      animation: festive-pop 520ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    /* A handful of still flakes (those marked --rest) instead of falling snow. */
+    .festive-flake:not(.festive-flake--rest) {
+      display: none;
+    }
+  }
+
+  /* Windows high contrast: decorations add nothing there. */
+  @media (forced-colors: active) {
+    .festive-snow,
+    .festive-lights,
+    .festive-stitch::after {
+      display: none;
+    }
+  }
+}

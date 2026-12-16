@@ -60,6 +60,8 @@ describe('POST /api/quizzes/:id/sessions', () => {
     const { sessionId, pin } = res.body;
     expect(pin).toMatch(/^\d{6}$/);
     expect(res.body).toEqual({
+      // No theme sent: the server default (auto → by season, tests/theme.test.ts pins the date).
+      theme: expect.stringMatching(/^(classic|christmas)$/),
       sessionId,
       pin,
       hostUrl: `${srv.baseUrl}/host/session/${sessionId}`,
@@ -195,12 +197,13 @@ describe('POST /api/quizzes/:id/sessions', () => {
 describe('session listing', () => {
   it('lists sessions by quiz (view) and by host; single session is host-only', async () => {
     const w = world();
-    const created = (await client(w.hostCollab.cookie).post<SessionCreated>(`/api/quizzes/${w.quiz.quizId}/sessions`, {})).body;
+    const created = (await client(w.hostCollab.cookie).post<SessionCreated>(`/api/quizzes/${w.quiz.quizId}/sessions`, { theme: 'christmas' })).body;
 
     const byQuiz = await client(w.editor.cookie).get<{ sessions: SessionListItem[] }>(`/api/quizzes/${w.quiz.quizId}/sessions`);
     expect(byQuiz.status).toBe(200);
     expect(byQuiz.body.sessions).toEqual([
       expect.objectContaining({
+        theme: 'christmas',
         sessionId: created.sessionId,
         quizId: w.quiz.quizId,
         quizTitle: 'Friday Rally',
@@ -214,12 +217,12 @@ describe('session listing', () => {
     expect((await client(w.stranger.cookie).get(`/api/quizzes/${w.quiz.quizId}/sessions`)).status).toBe(404);
 
     const mine = await client(w.hostCollab.cookie).get<{ sessions: SessionListItem[] }>('/api/sessions');
-    expect(mine.body.sessions.map((s) => s.sessionId)).toEqual([created.sessionId]);
+    expect(mine.body.sessions.map((s) => [s.sessionId, s.theme])).toEqual([[created.sessionId, 'christmas']]);
     expect((await client(w.owner.cookie).get<{ sessions: SessionListItem[] }>('/api/sessions')).body.sessions).toEqual([]);
     expect((await client().get('/api/sessions')).status).toBe(401);
 
     const one = await client(w.hostCollab.cookie).get<{ session: SessionListItem }>(`/api/sessions/${created.sessionId}`);
-    expect(one.body.session.sessionId).toBe(created.sessionId);
+    expect(one.body.session).toMatchObject({ sessionId: created.sessionId, theme: 'christmas' });
     expect((await client(w.owner.cookie).get(`/api/sessions/${created.sessionId}`)).status).toBe(404);
   });
 });
@@ -272,11 +275,17 @@ describe('results', () => {
       type: 'single',
       answeredCount: 1,
       correctCount: 1,
+      partialCount: 0,
       counts: { [q1.options[0].id]: 1, [q1.options[1].id]: 0, [q1.options[2].id]: 0 },
       options: q1.options.map((o) => ({ id: o.id, text: o.text, isCorrect: o.isCorrect })),
     });
     expect(r.questions[0].averageResponseMs).toBeGreaterThanOrEqual(0);
-    expect(r.questions[1]).toMatchObject({ index: 1, answeredCount: 0, correctCount: 0, averageResponseMs: null });
+    expect(r.questions[1]).toMatchObject({ index: 1, answeredCount: 0, correctCount: 0, partialCount: 0, averageResponseMs: null });
+    // Streaks as of the last played question (the game was finished after Q1).
+    expect(r.standings.map((e) => [e.nickname, e.streak])).toEqual([
+      ['+Dan', 1],
+      ['-Eve', 0],
+    ]);
 
     expect((await client(w.owner.cookie).get(`/api/sessions/${game.sessionId}/results`)).status).toBe(200); // launch cap
     expect((await client(w.editor.cookie).get(`/api/sessions/${game.sessionId}/results`)).status).toBe(403);
@@ -295,11 +304,12 @@ describe('results', () => {
     expect(res.headers.get('content-type')).toMatch(/^text\/csv/);
     expect(res.headers.get('content-disposition')).toMatch(/^attachment; filename="rally-results-.*\.csv"$/);
     const lines = res.text.replace(/^\uFEFF/, '').trimEnd().split('\r\n');
-    expect(lines[0]).toBe('Rank,Nickname,Score,Correct,Q1,Q2');
-    const [rank, nick, score, correct, q1pts, q2pts] = lines[1].split(',');
-    expect([rank, nick, correct, q2pts]).toEqual(['1', "'+Dan", '1', '']);
+    // Baseline column positions are unchanged; the partial-credit count is appended as the last column.
+    expect(lines[0]).toBe('Rank,Nickname,Score,Correct,Q1,Q2,Partial');
+    const [rank, nick, score, correct, q1pts, q2pts, partial] = lines[1].split(',');
+    expect([rank, nick, correct, q2pts, partial]).toEqual(['1', "'+Dan", '1', '', '0']);
     expect(Number(score)).toBe(Number(q1pts));
-    expect(lines[2]).toBe("2,'-Eve,0,0,0,");
+    expect(lines[2]).toBe("2,'-Eve,0,0,0,,0");
     expect((await client(w.editor.cookie).get(`/api/sessions/${game.sessionId}/results.csv`)).status).toBe(403);
   });
 
@@ -335,7 +345,7 @@ describe('public endpoints', () => {
     const created = (await client(w.owner.cookie).post<SessionCreated>(`/api/quizzes/${w.quiz.quizId}/sessions`, {})).body;
     const res = await client().get<JoinLookup>(`/api/join/${created.pin}`);
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ sessionId: created.sessionId, quizTitle: 'Friday Rally', phase: 'LOBBY', joinable: true });
+    expect(res.body).toEqual({ theme: created.theme, sessionId: created.sessionId, quizTitle: 'Friday Rally', phase: 'LOBBY', joinable: true });
     const other = created.pin === '111111' ? '222222' : '111111';
     expect((await client().get(`/api/join/${other}`)).status).toBe(404);
     expect((await client().get('/api/join/abc')).status).toBe(404);

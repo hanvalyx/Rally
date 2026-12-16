@@ -1,18 +1,21 @@
 /**
  * Role-specific views (HostView / DisplayView / PlayerView) built from session state.
  *
- * Secrecy rule: correctness (`isCorrect`, `correctOptionIds`, explanation) is only ever
- * copied into a view in REVEAL / LEADERBOARD / FINISHED. PublicQuestion/PublicOption are
- * built field-by-field so snapshot fields can never leak by accident.
+ * Secrecy rule: correctness (`isCorrect`, `correctOptionIds`, explanation, the player's result and
+ * feedback) is only ever copied into a view in REVEAL / LEADERBOARD / FINISHED. PublicQuestion /
+ * PublicOption are built field-by-field so snapshot fields can never leak by accident; during the
+ * countdown the question carries its prompt and image (with the image framing) but NO options.
  */
 import { LEADERBOARD_SIZE, mediaUrl } from '../../shared/constants.ts';
-import { buildLeaderboard } from '../../shared/scoring.ts';
+import { resolveImageDisplay } from '../../shared/imageDisplay.ts';
+import { buildLeaderboard, countSelection } from '../../shared/scoring.ts';
 import { isScored } from '../../shared/validation.ts';
 import type {
   DisplayView,
   GamePhase,
   HostView,
   LeaderboardEntry,
+  PlayerFeedback,
   PlayerResult,
   PlayerView,
   PublicQuestion,
@@ -21,13 +24,15 @@ import type {
   RosterPlayer,
   SnapshotQuestion,
   StageView,
+  ThemeName,
 } from '../../shared/types.ts';
-import type { AnswerRecord, PlayerState, SessionState } from './model.ts';
+import { answerOutcome, type AnswerRecord, type PlayerState, type SessionState } from './model.ts';
 
 /** The subset of a GameSession the views need. */
 export interface ViewSource {
   id: string;
   pin: string;
+  theme: ThemeName;
   joinUrl: string;
   snapshot: QuizSnapshot;
   state: SessionState;
@@ -66,10 +71,36 @@ export function toPublicQuestion(q: SnapshotQuestion, index: number, total: numb
     options: withOptions
       ? q.options.map((o) => ({ id: o.id, text: o.text, imageUrl: mediaUrl(o.imageKey), imageAlt: o.imageAlt }))
       : [],
+    // Snapshots published before image settings existed have none: null = the original look.
+    imageDisplay: q.imageDisplay ? resolveImageDisplay(q.imageDisplay) : null,
   };
 }
 
-/** Question visible in the current phase (prompt only during the countdown). */
+/**
+ * Rank facts for one player, read off the leaderboard everyone sees (`standings`: every active
+ * player in display order), so all phones agree:
+ *  - nextUp: the closest strictly higher score — its (competition) rank, the first nickname at that
+ *    score in display order, and the gap (> 0); null when nobody is ahead.
+ *  - leadBy: when the player is first and NOT tied, the gap to the next score; else null.
+ */
+export function standingFacts(standings: readonly LeaderboardEntry[], playerId: string): Pick<PlayerFeedback, 'nextUp' | 'leadBy'> {
+  const me = standings.find((e) => e.playerId === playerId);
+  if (!me) return { nextUp: null, leadBy: null };
+  let ahead: LeaderboardEntry | null = null;
+  for (const e of standings) {
+    if (e.score <= me.score) break; // standings are sorted by score, highest first
+    if (!ahead || e.score < ahead.score) ahead = e; // first entry of each lower score group
+  }
+  const nextUp = ahead ? { rank: ahead.rank, nickname: ahead.nickname, pointsBehind: ahead.score - me.score } : null;
+  let leadBy: number | null = null;
+  if (!ahead && !standings.some((e) => e.playerId !== me.playerId && e.score === me.score)) {
+    const runnerUp = standings.find((e) => e.score < me.score);
+    if (runnerUp) leadBy = me.score - runnerUp.score;
+  }
+  return { nextUp, leadBy };
+}
+
+/** Question visible in the current phase (prompt + image, no options, during the countdown). */
 function visibleQuestion(src: ViewSource): PublicQuestion | null {
   const { phase, pausedFrom, currentIndex } = src.state;
   const q = src.snapshot.questions[currentIndex];
@@ -101,25 +132,31 @@ export function createViewSet(src: ViewSource) {
       explanation: question.explanation,
       counts,
       answeredCount: activeAnswers.length,
+      // Fully correct answers only; multi-select partial credit is counted separately.
       correctCount: activeAnswers.filter((a) => a.correct === true).length,
+      partialCount: activeAnswers.filter((a) => answerOutcome(question.type, a) === 'partial').length,
     };
   }
 
   // Live competition ranking over current (non-kicked) players.
   const previousRanks = new Map<string, number>();
   const lastPoints = new Map<string, number>();
+  const streaks = new Map<string, number>();
   for (const p of active) {
     if (p.previousRank !== null) previousRanks.set(p.id, p.previousRank);
     lastPoints.set(p.id, p.lastPoints);
+    streaks.set(p.id, p.streak);
   }
   const standings: LeaderboardEntry[] = buildLeaderboard(
     active.map((p) => ({ playerId: p.id, nickname: p.nickname, score: p.score })),
     previousRanks,
     lastPoints,
+    streaks,
   );
   const rankById = new Map(standings.map((e) => [e.playerId, e.rank]));
 
   const stage: StageView = {
+    theme: src.theme,
     sessionId: src.id,
     pin: src.pin,
     joinUrl: src.joinUrl,
@@ -162,18 +199,41 @@ export function createViewSet(src: ViewSource) {
       // Points are committed at lock but must stay hidden until REVEAL (ANSWER_LOCKED is transient).
       const masked = phase === 'ANSWER_LOCKED' && src.lastLockedIndex === state.currentIndex;
       const ranked = p.lastRank !== null || showBoard;
+      const rank = masked ? p.previousRank : ranked && !p.kicked ? (rankById.get(p.id) ?? null) : null;
       let result: PlayerResult | null = null;
+      let feedback: PlayerFeedback | null = null;
       if (revealed && question) {
+        const correctIds = correctOptionIds(question);
         result = {
           correct: question.type === 'poll' ? null : answer?.correct === true,
+          outcome: answerOutcome(question.type, answer),
+          accuracy: question.type === 'poll' ? 0 : (answer?.accuracy ?? 0),
+          ...countSelection(question.type, answer?.optionIds ?? [], correctIds),
           answered: !!answer,
           pointsAwarded: answer?.points ?? 0,
-          correctOptionIds: correctOptionIds(question),
+          correctOptionIds: correctIds,
           explanation: question.explanation,
         };
+        if (!p.kicked) {
+          // Everything below comes from the same standings the leaderboards show.
+          const facts = rank !== null ? standingFacts(standings, p.id) : { nextUp: null, leadBy: null };
+          feedback = {
+            streak: p.streak,
+            bestStreak: p.bestStreak,
+            streakLost: p.streakLost,
+            rank,
+            previousRank: p.previousRank,
+            rankDelta: rank !== null && p.previousRank !== null ? p.previousRank - rank : null,
+            nextUp: facts.nextUp,
+            leadBy: facts.leadBy,
+            playerCount: active.length,
+            questionsLeft: phase === 'FINISHED' ? 0 : Math.max(0, src.snapshot.questions.length - state.currentIndex - 1),
+          };
+        }
       }
       return {
         role: 'player',
+        theme: src.theme,
         sessionId: src.id,
         quizTitle: src.snapshot.title,
         phase,
@@ -189,12 +249,13 @@ export function createViewSet(src: ViewSource) {
           playerId: p.id,
           nickname: p.nickname,
           score: masked ? p.score - p.lastPoints : p.score,
-          rank: masked ? p.previousRank : ranked && !p.kicked ? (rankById.get(p.id) ?? null) : null,
+          rank,
           previousRank: masked ? null : p.previousRank,
         },
         myAnswer: answer ? { optionIds: [...answer.optionIds], responseMs: answer.responseMs } : null,
         result,
         leaderboardTop: showBoard ? standings.slice(0, LEADERBOARD_SIZE.phone) : null,
+        feedback,
       };
     },
 

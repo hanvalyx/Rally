@@ -20,6 +20,7 @@ import { formatNumber } from '../ui/format.ts';
 import { IconInfo } from '../ui/icons.tsx';
 import { AnswerTile, type AnswerTileState } from './AnswerTile.tsx';
 import { QUESTION_TYPE_HINTS } from './options.ts';
+import { QuestionImage } from './QuestionImage.tsx';
 
 export interface QuestionStageProps {
   question: PublicQuestion;
@@ -124,16 +125,13 @@ export function QuestionStage({
 
       {/* Prompt image: smaller when the answers have pictures too, or once the reveal needs the room. */}
       {question.imageUrl ? (
-        <div className="flex min-h-0 justify-center">
-          <img
-            src={question.imageUrl}
-            alt={question.imageAlt}
-            className={cx(
-              'max-w-full rounded-card object-contain shadow-pop',
-              reveal || children ? 'max-h-[clamp(5rem,14vh,12rem)]' : hasOptionImages ? 'max-h-[clamp(6rem,18vh,14rem)]' : 'max-h-[clamp(10rem,45vh,26rem)]',
-            )}
-          />
-        </div>
+        <QuestionImage
+          src={question.imageUrl}
+          alt={question.imageAlt}
+          display={question.imageDisplay}
+          variant="stage"
+          context={reveal || children ? 'reveal' : hasOptionImages ? 'with-option-images' : 'question'}
+        />
       ) : null}
 
       {/* Explanation (reveal) */}

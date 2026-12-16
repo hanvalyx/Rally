@@ -1,9 +1,12 @@
 /**
  * AuthLayout — sign-in / register / invite screens. A stage panel carrying the brand
  * (shapes A–F) beside a quiet light form column. On small screens only the form shows.
+ * A small theme switcher sits at the bottom of the form column.
+ * Christmas theme: a thin holly ribbon across the top.
  */
 import type { ReactNode } from 'react';
 import { OPTION_STYLES } from '../game-ui/options.ts';
+import { ThemeSwitcher, useTheme } from '../lib/theme.tsx';
 import { Logo } from './Logo.tsx';
 
 export interface AuthLayoutProps {
@@ -17,8 +20,9 @@ export interface AuthLayoutProps {
 }
 
 export function AuthLayout({ title, description, children, footer }: AuthLayoutProps) {
+  const { theme } = useTheme();
   return (
-    <div className="grid min-h-dvh bg-paper lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
+    <div className="relative grid min-h-dvh bg-paper lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
       <aside className="stage stage-bg relative hidden flex-col justify-between overflow-hidden p-10 lg:flex xl:p-14">
         <Logo to="/" size="lg" />
         <div className="flex max-w-md flex-col gap-8">
@@ -45,8 +49,18 @@ export function AuthLayout({ title, description, children, footer }: AuthLayoutP
           {description ? <p className="mt-2 text-base text-ink-muted">{description}</p> : null}
           <div className="mt-8">{children}</div>
           {footer ? <div className="mt-8 text-[0.9375rem] text-ink-muted">{footer}</div> : null}
+          <div className="mt-10 flex items-center gap-3">
+            <span aria-hidden="true" className="text-sm font-semibold text-ink-muted">
+              Theme
+            </span>
+            <ThemeSwitcher tone="light" />
+          </div>
         </div>
       </main>
+      {theme === 'christmas' ? (
+        /* Festive accent: a thin red/white/green ribbon across the top (out of flow; no layout, no clicks). */
+        <div aria-hidden="true" className="holly-stripe pointer-events-none absolute inset-x-0 top-0 z-10 h-1.5" />
+      ) : null}
     </div>
   );
 }

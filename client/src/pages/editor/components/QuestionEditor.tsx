@@ -11,16 +11,19 @@ import type { QuestionType } from '../../../../../shared/types.ts';
 import { QUESTION_TYPE_HINTS, QUESTION_TYPE_LABELS } from '../../../game-ui/index.ts';
 import { AvatarStack, Badge, Button, ConfirmDialog, ErrorState, IconAlert, IconCheck, IconInfo, Select, TextArea } from '../../../ui/index.ts';
 import {
+  describeImageDisplay,
   formatDuration,
   issuesByField,
   issuesFor,
   optionsLostBySwitchingToTrueFalse,
   pointsLabel,
   QUESTION_TYPES,
+  sameImageDisplay,
   switchType,
   type QuestionContent,
 } from '../editorModel.ts';
 import type { QuestionView } from '../syncEngine.ts';
+import { ImageDisplayDialog } from './ImageDisplayDialog.tsx';
 import { ImageField } from './ImageField.tsx';
 import { OptionsEditor } from './OptionsEditor.tsx';
 import type { PresencePerson } from './QuestionList.tsx';
@@ -79,6 +82,7 @@ export function QuestionEditor({ quizId, view, index, total, onEdit, onSaveNow, 
   const edit = (update: (c: QuestionContent) => QuestionContent) => onEdit(id, update);
   const [touched, setTouched] = useState<ReadonlySet<string>>(() => new Set());
   const [pendingType, setPendingType] = useState<QuestionType | null>(null);
+  const [adjusting, setAdjusting] = useState(false);
   const touch = (field: string) => setTouched((t) => (t.has(field) ? t : new Set(t).add(field)));
   const show = (field: string) => revealIssues || touched.has(field);
 
@@ -253,9 +257,23 @@ export function QuestionEditor({ quizId, view, index, total, onEdit, onSaveNow, 
         imageKey={local.imageKey}
         imageAlt={local.imageAlt}
         disabled={disabled}
-        onImage={(key) => edit((c) => (key ? { ...c, imageKey: key } : { ...c, imageKey: null, imageAlt: '' }))}
+        // A new or removed picture starts from the original framing (settings made for the old one would crop it oddly).
+        onImage={(key) => edit((c) => (key ? { ...c, imageKey: key, imageDisplay: null } : { ...c, imageKey: null, imageAlt: '', imageDisplay: null }))}
         onAlt={(alt) => edit((c) => ({ ...c, imageAlt: alt }))}
+        onAdjust={() => setAdjusting(true)}
+        adjustSummary={describeImageDisplay(local.imageDisplay)}
       />
+      {adjusting && local.imageKey ? (
+        <ImageDisplayDialog
+          open
+          onClose={() => setAdjusting(false)}
+          questionId={id}
+          content={local}
+          index={index}
+          total={total}
+          onSave={(imageDisplay) => edit((c) => (sameImageDisplay(c.imageDisplay, imageDisplay) ? c : { ...c, imageDisplay }))}
+        />
+      ) : null}
 
       <OptionsEditor
         quizId={quizId}

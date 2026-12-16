@@ -114,6 +114,12 @@ See `.env.example` (it lists every variable `server/config.ts` reads). Important
 otherwise), `TRUST_PROXY=1` behind a platform proxy, persistent `DATABASE_PATH` / `UPLOAD_DIR`, and
 `MEDIA_QUOTA_BYTES` (per-account image storage, default 1 GB). Never set `DISABLE_RATE_LIMIT` in production.
 
+`DEFAULT_THEME` (`auto` | `classic` | `christmas`, default `auto`) is the look for visitors who never used the theme
+switcher; `auto` shows the Christmas look from 1 December to 6 January (by each visitor's own date) and the classic
+look otherwise. Set `classic` to switch the seasonal look off site-wide, or `christmas` to force it. A live game
+always keeps the theme the host had when starting it, on every screen and phone in that game (also across restarts).
+An unknown value falls back to `auto` with a warning in the log.
+
 In development, `npm run dev` proxies the Vite dev server to `API_TARGET`, or `http://localhost:$PORT` when unset,
 so changing `PORT` in `.env` moves both sides together.
 

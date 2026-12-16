@@ -40,7 +40,7 @@ import type {
   SocketError,
   ValidationIssue,
 } from '../../../../shared/types.ts';
-import { AUTOSAVE_DELAY_MS, contentOf, extractIssues, newClientId, quizApi, type QuestionContent } from './editorModel.ts';
+import { AUTOSAVE_DELAY_MS, contentOf, extractIssues, newClientId, quizApi, sameImageDisplay, type QuestionContent } from './editorModel.ts';
 
 /**
  * Server → client editor events. Mirrors EDITOR_EVENTS in server/realtime/io.ts, which can't be
@@ -230,6 +230,8 @@ function fieldsLabel(fields: readonly MetaField[]): string {
 export function sameContent(a: QuestionContent, b: QuestionContent): boolean {
   if (a.type !== b.type || a.imageKey !== b.imageKey || a.durationSec !== b.durationSec || a.points !== b.points) return false;
   if (!sameText(a.prompt, b.prompt) || !sameText(a.imageAlt, b.imageAlt) || !sameText(a.explanation, b.explanation)) return false;
+  // Image framing (null = original look). Without a picture the server stores no framing at all.
+  if (a.imageKey && !sameImageDisplay(a.imageDisplay, b.imageDisplay)) return false;
   if (a.options.length !== b.options.length) return false;
   return a.options.every((o, i) => {
     const p = b.options[i];

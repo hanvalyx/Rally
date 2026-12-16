@@ -1,10 +1,13 @@
 /**
  * AppShell — chrome for signed-in authoring pages (dashboard, editor, share, preview, results).
- * Skip link → sticky top bar (logo, primary nav, optional header slot, user menu) → <main id="main">.
+ * Skip link → sticky top bar (logo, primary nav, optional header slot, theme switcher, user menu)
+ * → <main id="main">. Below lg the theme switcher moves to a small footer (the top bar is full).
+ * Christmas theme: a thin holly ribbon along the top edge.
  */
 import { useState, type ReactNode } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router';
 import { loginHref, useAuth } from '../lib/auth.tsx';
+import { ThemeSwitcher, useTheme } from '../lib/theme.tsx';
 import { cx } from './cx.ts';
 import { Logo } from './Logo.tsx';
 import { Menu } from './Menu.tsx';
@@ -36,6 +39,7 @@ export function AppShell({ children, headerSlot, width = 'default', hideNav, mai
   const location = useLocation();
   const signInHref = loginHref(location.pathname + location.search, { reauth: expired });
   const toast = useToast();
+  const { theme } = useTheme();
   const [signingOut, setSigningOut] = useState(false);
 
   async function handleSignOut() {
@@ -73,6 +77,9 @@ export function AppShell({ children, headerSlot, width = 'default', hideNav, mai
           ) : null}
           <div className="ml-auto flex min-w-0 items-center gap-2 sm:gap-3">
             {headerSlot}
+            {/* max-lg:hidden (a media variant) is emitted after the switcher's own inline-flex, so it wins below lg.
+                A plain `hidden` would lose to inline-flex at equal specificity and show two switchers. */}
+            <ThemeSwitcher className="max-lg:hidden" />
             {user && !expired ? (
               <Menu
                 label="Account menu"
@@ -100,10 +107,23 @@ export function AppShell({ children, headerSlot, width = 'default', hideNav, mai
             )}
           </div>
         </div>
+        {theme === 'christmas' ? (
+          /* Festive accent: a thin red/white/green ribbon along the top edge (overlay; no layout, no clicks). */
+          <div aria-hidden="true" className="holly-stripe pointer-events-none absolute inset-x-0 top-0 h-1" />
+        ) : null}
       </header>
       <main id="main" tabIndex={-1} className={cx('mx-auto w-full flex-1 px-4 py-8 outline-none sm:px-6 sm:py-10', WIDTHS[width], mainClassName)}>
         {children}
       </main>
+      {/* Below lg the top bar is full (nav, editor status, avatars), so the theme switcher sits at the end of the page. */}
+      <footer className="border-t border-line px-4 py-3 sm:px-6 lg:hidden">
+        <div className={cx('mx-auto flex items-center justify-between gap-3', WIDTHS[width])}>
+          <span aria-hidden="true" className="text-sm font-semibold text-ink-muted">
+            Theme
+          </span>
+          <ThemeSwitcher />
+        </div>
+      </footer>
     </div>
   );
 }

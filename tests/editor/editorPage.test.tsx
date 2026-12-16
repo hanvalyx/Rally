@@ -24,7 +24,7 @@ vi.mock('../../client/src/pages/editor/useQuizSync.ts', () => ({
 import QuizEditorPage from '../../client/src/pages/editor/QuizEditorPage.tsx';
 
 function q(type: QuestionType, i: number, prompt: string): Question {
-  return { id: `q${i}-xxxxxxxx`, ...defaultQuestionFields(type), prompt, revision: 1, position: i, updatedAt: 0, updatedBy: null };
+  return { id: `q${i}-xxxxxxxx`, ...defaultQuestionFields(type), imageDisplay: null, prompt, revision: 1, position: i, updatedAt: 0, updatedBy: null };
 }
 function v(question: Question, extra: Partial<QuestionView> = {}): QuestionView {
   return { id: question.id, server: question, local: contentOf(question), dirty: false, saving: false, retrying: false, error: null, conflict: null, remoteChangeBy: null, updatedBy: null, ...extra };

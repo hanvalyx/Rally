@@ -92,7 +92,7 @@ async function setupGame(questions: SnapshotQuestion[], overrides: Partial<AppCo
   api.cookie = host.cookie;
   const created = await api.post<SessionCreated>(`/api/quizzes/${quiz.quizId}/sessions`, {});
   expect(created.status).toBe(201);
-  const { sessionId, pin } = created.body;
+  const { sessionId, pin, theme } = created.body;
 
   const hostSock = await connectSocket(srv.baseUrl, '/game', host.cookie);
   sockets.push(hostSock);
@@ -123,7 +123,7 @@ async function setupGame(questions: SnapshotQuestion[], overrides: Partial<AppCo
     return { sock, state };
   }
 
-  return { srv, db, host, quiz, api, sessionId, pin, hostSock, hostState, action, joinPlayer, attachDisplay };
+  return { srv, db, host, quiz, api, sessionId, pin, theme, hostSock, hostState, action, joinPlayer, attachDisplay };
 }
 
 /** A '/game' socket whose handshake carries an X-Forwarded-For header (a client behind a proxy). */
@@ -174,6 +174,8 @@ describe('live game flow', () => {
     const lobby = await g.hostState.until((v) => v.roster.length === 3);
     expect(lobby).toMatchObject({ role: 'host', phase: 'LOBBY', questionIndex: -1, totalQuestions: 3, quizTitle: 'Team Trivia', pin: g.pin });
     expect(lobby.joinUrl).toMatch(new RegExp(`/join/${g.pin}$`));
+    // Everyone sees the game's theme (the one stored when it was created).
+    expect([lobby.theme, display.state.last()!.view.theme, alice.state.last()!.view.theme]).toEqual([g.theme, g.theme, g.theme]);
     expect(lobby.roster.map((r) => [r.nickname, r.connected, r.score])).toEqual([
       ['Alice', true, 0],
       ['Bob', true, 0],
@@ -229,6 +231,7 @@ describe('live game flow', () => {
       counts: { [q1.options[0].id]: 1, [q1.options[1].id]: 1, [q1.options[2].id]: 0, [q1.options[3].id]: 0 },
       answeredCount: 2,
       correctCount: 1,
+      partialCount: 0,
     });
     expect(hostRev.leaderboard).toBeNull();
     expect(g.hostState.msgs.some((m) => m.event === 'question_closed')).toBe(true);
@@ -256,15 +259,21 @@ describe('live game flow', () => {
     const [o1, , o3] = q2.options.map((o) => o.id);
     acks.push(await bob.answer(1, [o1, o3]));
     acks.push(await carol.answer(1, [o3, o1]));
-    acks.push(await alice.answer(1, [o1])); // partial = wrong (all-or-nothing)
+    acks.push(await alice.answer(1, [o1])); // 1 of 2 correct, no wrong pick → partial credit
     const rev2 = await g.hostState.until((v) => v.phase === 'REVEAL' && v.questionIndex === 1);
-    expect(rev2.reveal).toMatchObject({ answeredCount: 3, correctCount: 2 });
+    expect(rev2.reveal).toMatchObject({ answeredCount: 3, correctCount: 2, partialCount: 1 });
     expect([...rev2.reveal!.correctOptionIds].sort()).toEqual([o1, o3].sort());
+    const aliceRev2 = await alice.state.until((v) => v.phase === 'REVEAL' && v.questionIndex === 1);
+    expect(aliceRev2.result).toMatchObject({ correct: false, outcome: 'partial', accuracy: 0.5, correctSelected: 1, correctTotal: 2, wrongSelected: 0, answered: true });
+    // Partial credit is always below the slowest full-credit score (2000 × 0.5).
+    expect(aliceRev2.result!.pointsAwarded).toBeGreaterThan(0);
+    expect(aliceRev2.result!.pointsAwarded).toBeLessThan(1000);
 
     await g.action('show_leaderboard');
     const lb2 = await g.hostState.until((v) => v.phase === 'LEADERBOARD' && v.questionIndex === 1);
     const byName = Object.fromEntries(lb2.standings!.map((e) => [e.nickname, e]));
-    expect(byName.Alice).toMatchObject({ rank: 3, previousRank: 1, lastPoints: 0 });
+    expect(byName.Alice).toMatchObject({ rank: 3, previousRank: 1, lastPoints: aliceRev2.result!.pointsAwarded, streak: 0 });
+    expect(byName.Bob.streak).toBe(1);
     expect(byName.Bob.previousRank).toBe(2);
     expect(byName.Carol.previousRank).toBe(2);
     expect(byName.Bob.lastPoints).toBeGreaterThan(1000);
@@ -306,7 +315,18 @@ describe('live game flow', () => {
     expect(events).toHaveLength(9);
     expect(events.find((e) => e.question_index === 0 && e.player_id === carol.playerId)!.reason).toBe('no_answer');
     expect(events.find((e) => e.question_index === 0 && e.player_id === alice.playerId)!.reason).toBe('correct');
+    expect(events.find((e) => e.question_index === 1 && e.player_id === alice.playerId)!.reason).toBe('partial');
     expect(events.filter((e) => e.question_index === 2).every((e) => e.reason === 'poll')).toBe(true);
+    const aliceQ2 = one<{ is_correct: number; accuracy: number; awarded_points: number }>(
+      g.db,
+      'SELECT is_correct, accuracy, awarded_points FROM answers WHERE session_id = ? AND player_id = ? AND question_index = 1',
+      g.sessionId,
+      alice.playerId,
+    )!;
+    expect(aliceQ2).toEqual({ is_correct: 0, accuracy: 0.5, awarded_points: aliceRev2.result!.pointsAwarded });
+    expect(one<{ accuracy: number | null }>(g.db, 'SELECT accuracy FROM answers WHERE session_id = ? AND player_id = ? AND question_index = 2', g.sessionId, alice.playerId)).toEqual({
+      accuracy: null, // polls carry no accuracy
+    });
     const totals = all<{ id: string; total_score: number }>(g.db, 'SELECT id, total_score FROM players WHERE session_id = ?', g.sessionId);
     for (const t of totals) expect(t.total_score).toBe(fin.standings!.find((e) => e.playerId === t.id)!.score);
     expect(g.srv.app.ctx.games.activeCount()).toBe(0);
@@ -322,6 +342,13 @@ describe('live game flow', () => {
       expect(keys.has('correctOptionIds'), `${m.event}/${m.view.phase}`).toBe(false);
     }
     for (const a of acks) expect(deepKeys(a).has('isCorrect') || deepKeys(a).has('correct')).toBe(false);
+    // Results, partial credit and streak / rank feedback also wait for the reveal.
+    for (const m of playerMsgs) {
+      if (REVEALED.includes(m.view.phase)) continue;
+      expect(m.view.feedback, `${m.event}/${m.view.phase}`).toBeNull();
+      const keys = deepKeys(m);
+      for (const k of ['outcome', 'accuracy', 'streak', 'correctSelected']) expect(keys.has(k), `${k} in ${m.event}/${m.view.phase}`).toBe(false);
+    }
     expect(playerMsgs.some((m) => m.event === 'answer_submitted')).toBe(false);
     expect(display.state.msgs.some((m) => m.event === 'answer_submitted')).toBe(true);
   });
@@ -381,6 +408,83 @@ describe('live game flow', () => {
     ]);
     expect((await display.state.until((v) => v.phase === 'FINISHED')).podium).toEqual([]);
     expect((await ann.state.until((v) => v.phase === 'FINISHED')).me).toMatchObject({ score: 0, rank: 1 });
+  });
+});
+
+describe('countdown (upcoming question image, never the options)', () => {
+  it('during the countdown, and a pause in it, every role gets the prompt, image and image framing but no option ids, texts or images', async () => {
+    const imageDisplay = {
+      stage: { fit: 'cover', zoom: 1.5, x: 30, y: 70, size: 'large' },
+      phone: { fit: 'contain', zoom: 1, x: 50, y: 50, size: 'medium', show: true },
+    } as const;
+    const base = snapQuestion('multi', { options: ['Zanzibar-opt', 'Quokka-opt', 'Xylophone-opt'], correct: [0, 1], imageKey: 'promptimage0123456789.png' });
+    const withImage: SnapshotQuestion = {
+      ...base,
+      imageAlt: 'A lighthouse at dusk',
+      imageDisplay,
+      options: base.options.map((o, i) => ({ ...o, imageKey: `optionimage${i}abcdefghij.png`, imageAlt: `Option artwork ${i}` })),
+    };
+    const plain = snapQuestion('single', { prompt: 'No picture here' }); // no imageDisplay at all, like an older snapshot
+    const g = await setupGame([withImage, plain], { countdownMs: 1500 });
+    const display = await g.attachDisplay();
+    const alice = await g.joinPlayer('Alice');
+
+    expect(await g.action('start')).toEqual({ ok: true });
+    const views: (PlayerView | HostView | DisplayView)[] = [
+      await alice.state.until((v) => v.phase === 'COUNTDOWN'),
+      await g.hostState.until((v) => v.phase === 'COUNTDOWN'),
+      await display.state.until((v) => v.phase === 'COUNTDOWN'),
+    ];
+    expect(await g.action('pause')).toEqual({ ok: true });
+    views.push(
+      await alice.state.until((v) => v.phase === 'PAUSED'),
+      await g.hostState.until((v) => v.phase === 'PAUSED'),
+      await display.state.until((v) => v.phase === 'PAUSED'),
+    );
+    for (const v of views) {
+      expect(v.question).toEqual({
+        id: withImage.id,
+        index: 0,
+        total: 2,
+        type: 'multi',
+        prompt: withImage.prompt,
+        imageUrl: '/media/promptimage0123456789.png',
+        imageAlt: 'A lighthouse at dusk',
+        durationSec: withImage.durationSec,
+        points: withImage.points,
+        scored: true,
+        options: [],
+        imageDisplay,
+      });
+    }
+
+    // Nothing option-related in ANY countdown payload (host, display or phone).
+    const countdownMsgs = [...alice.state.msgs, ...g.hostState.msgs, ...display.state.msgs].filter(
+      (m) => m.view.phase === 'COUNTDOWN' || (m.view.phase === 'PAUSED' && m.view.pausedFrom === 'COUNTDOWN'),
+    );
+    expect(countdownMsgs.length).toBeGreaterThanOrEqual(6);
+    for (const m of countdownMsgs) {
+      const json = JSON.stringify(m);
+      for (const o of withImage.options) {
+        for (const secret of [o.id, o.text, o.imageKey!, o.imageAlt]) expect(json, `${m.view.role}/${m.view.phase}`).not.toContain(secret);
+      }
+      const keys = deepKeys(m);
+      expect(keys.has('isCorrect') || keys.has('correctOptionIds')).toBe(false);
+    }
+
+    // Same timing/flow: the options arrive when the question opens (with the same framing).
+    expect(await g.action('resume')).toEqual({ ok: true });
+    const open = await alice.state.until((v) => v.phase === 'QUESTION_OPEN', 4000);
+    expect(open.question!.options.map((o) => [o.text, o.imageUrl])).toEqual(withImage.options.map((o) => [o.text, `/media/${o.imageKey}`]));
+    expect(open.question!.imageDisplay).toEqual(imageDisplay);
+
+    // A question without image settings → imageDisplay null (the original look), still no options in the countdown.
+    await g.action('close');
+    await g.hostState.until((v) => v.phase === 'REVEAL');
+    await g.action('show_leaderboard');
+    await g.action('next');
+    const cd2 = await alice.state.until((v) => v.phase === 'COUNTDOWN' && v.questionIndex === 1);
+    expect(cd2.question).toMatchObject({ prompt: 'No picture here', imageUrl: null, imageDisplay: null, options: [] });
   });
 });
 

@@ -6,9 +6,18 @@
  * responses (see `net`). Run with: npx vitest run tests/editor/syncEngine.test.ts
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { ApiClient, startTestServer, type TestServer } from '../helpers.ts';
-import type { Question, QuizDraft } from '../../shared/types.ts';
-import { QuizSyncEngine, type SyncNotice } from '../../client/src/pages/editor/syncEngine.ts';
+import { ApiClient, PNG_1x1, startTestServer, type TestServer } from '../helpers.ts';
+import { DEFAULT_IMAGE_DISPLAY } from '../../shared/imageDisplay.ts';
+import type { ImageDisplay, Question, QuizDraft } from '../../shared/types.ts';
+import { QuizSyncEngine, sameContent, type SyncNotice } from '../../client/src/pages/editor/syncEngine.ts';
+import { contentOf, sameImageDisplay } from '../../client/src/pages/editor/editorModel.ts';
+
+const FRAMING_A: ImageDisplay = {
+  stage: { fit: 'cover', zoom: 1.5, x: 20, y: 40, size: 'large' },
+  phone: { fit: 'contain', zoom: 1, x: 50, y: 50, size: 'small', show: true },
+};
+const FRAMING_B: ImageDisplay = { ...FRAMING_A, phone: { ...FRAMING_A.phone, show: false } };
+const FRAMING_C: ImageDisplay = { ...FRAMING_A, stage: { ...FRAMING_A.stage, size: 'small', zoom: 2 } };
 
 /** delayRequestMs / delayResponseMs apply to engine requests matching delayMethod (and delayPath, if set). */
 const net = vi.hoisted(() => ({ base: '', cookie: '', offline: false, delayRequestMs: 0, delayResponseMs: 0, delayMethod: 'PUT', delayPath: '' }));
@@ -421,6 +430,69 @@ describe('QuizSyncEngine against the real server', () => {
     engine.retryAllNow();
     await until(() => engine.getSnapshot().saveStatus === 'saved', 'recovered');
     expect((await serverQuiz()).questions.find((q) => q.id === id)!.explanation).toBe('Written offline');
+  });
+
+  it('image framing: autosaves an edit, then adopts a co-editor’s framing change', async () => {
+    await until(() => engine.getSnapshot().saveStatus === 'saved', 'settled');
+    const form = new FormData();
+    form.append('file', new Blob([new Uint8Array(PNG_1x1)], { type: 'image/png' }), 'pic.png');
+    const up = await alice.request('POST', `/api/quizzes/${quizId}/media`, undefined, { form });
+    expect(up.status).toBe(201);
+    const id = engine.getSnapshot().order[0];
+    engine.editQuestion(id, (c) => ({ ...c, imageKey: up.body.key, imageAlt: 'Saturn and its rings', imageDisplay: null }));
+    await until(() => engine.getSnapshot().saveStatus === 'saved', 'image saved');
+
+    engine.editQuestion(id, (c) => ({ ...c, imageDisplay: FRAMING_A }));
+    expect(engine.getSnapshot().questions[id].dirty).toBe(true);
+    await until(() => engine.getSnapshot().saveStatus === 'saved', 'framing saved');
+    expect((await serverQuiz()).questions.find((q) => q.id === id)!.imageDisplay).toEqual(FRAMING_A);
+    expect(engine.getSnapshot().questions[id].server.imageDisplay).toEqual(FRAMING_A);
+
+    const q = (await serverQuiz()).questions.find((x) => x.id === id)!;
+    expect((await bob.put(`/api/quizzes/${quizId}/questions/${id}`, putBody(q, { imageDisplay: FRAMING_B }))).status).toBe(200);
+    await until(() => sameImageDisplay(engine.getSnapshot().questions[id].local.imageDisplay, FRAMING_B), 'remote framing adopted');
+    expect(engine.getSnapshot().questions[id].dirty).toBe(false);
+    expect(engine.getSnapshot().questions[id].updatedBy).toBe('Bob');
+  });
+
+  it('image framing: a concurrent framing change is a conflict (Keep mine wins); identical edits need no decision', async () => {
+    await until(() => engine.getSnapshot().saveStatus === 'saved', 'settled');
+    const id = engine.getSnapshot().order[0];
+    engine.editQuestion(id, (c) => ({ ...c, imageDisplay: FRAMING_A }));
+    let q = (await serverQuiz()).questions.find((x) => x.id === id)!;
+    expect((await bob.put(`/api/quizzes/${quizId}/questions/${id}`, putBody(q, { imageDisplay: FRAMING_C }))).status).toBe(200);
+    await until(() => engine.getSnapshot().conflictIds.includes(id), 'framing conflict');
+    expect(engine.getSnapshot().questions[id].conflict?.imageDisplay).toEqual(FRAMING_C);
+    expect(engine.getSnapshot().questions[id].local.imageDisplay).toEqual(FRAMING_A);
+    engine.resolveConflict(id, 'mine');
+    await until(() => engine.getSnapshot().saveStatus === 'saved', 'keep mine saved');
+    expect((await serverQuiz()).questions.find((x) => x.id === id)!.imageDisplay).toEqual(FRAMING_A);
+
+    // Both sides pick the same framing: the 409 resolves itself.
+    notices.length = 0;
+    engine.editQuestion(id, (c) => ({ ...c, imageDisplay: FRAMING_C }));
+    q = (await serverQuiz()).questions.find((x) => x.id === id)!;
+    expect((await bob.put(`/api/quizzes/${quizId}/questions/${id}`, putBody(q, { imageDisplay: FRAMING_C }))).status).toBe(200);
+    await until(() => engine.getSnapshot().saveStatus === 'saved' && engine.getSnapshot().questions[id].server.revision > q.revision, 'identical resolved');
+    expect(engine.getSnapshot().conflictIds).toEqual([]);
+
+    // Resetting to the original look stores null and leaves nothing unsaved.
+    engine.editQuestion(id, (c) => ({ ...c, imageDisplay: DEFAULT_IMAGE_DISPLAY }));
+    await until(() => engine.getSnapshot().saveStatus === 'saved', 'reset saved');
+    expect((await serverQuiz()).questions.find((x) => x.id === id)!.imageDisplay).toBeNull();
+    expect(engine.hasUnsavedChanges()).toBe(false);
+  });
+
+  it('sameContent compares image framing (null = an object equal to the original look)', () => {
+    const base = contentOf((engine.getSnapshot().questions[engine.getSnapshot().order[0]]).server);
+    const withImage = { ...base, imageKey: 'abcdefghijklmnopqrstuv.png' };
+    expect(sameContent({ ...withImage, imageDisplay: null }, { ...withImage, imageDisplay: DEFAULT_IMAGE_DISPLAY })).toBe(true);
+    expect(sameContent({ ...withImage, imageDisplay: null }, { ...withImage, imageDisplay: undefined })).toBe(true);
+    expect(sameContent({ ...withImage, imageDisplay: FRAMING_A }, { ...withImage, imageDisplay: FRAMING_A })).toBe(true);
+    expect(sameContent({ ...withImage, imageDisplay: FRAMING_A }, { ...withImage, imageDisplay: FRAMING_B })).toBe(false);
+    expect(sameContent({ ...withImage, imageDisplay: null }, { ...withImage, imageDisplay: FRAMING_A })).toBe(false);
+    // Without a picture the framing is irrelevant (the server stores none).
+    expect(sameContent({ ...base, imageKey: null, imageDisplay: null }, { ...base, imageKey: null, imageDisplay: FRAMING_A })).toBe(true);
   });
 
   it('an image upload in progress counts as unsaved work, and flushAll waits for its result', async () => {

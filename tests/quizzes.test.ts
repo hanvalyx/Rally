@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { all, one } from '../server/db/db.ts';
+import { all, one, run } from '../server/db/db.ts';
+import { parseImageDisplay } from '../server/quizzes/repo.ts';
 import { LIMITS } from '../shared/constants.ts';
-import type { Question, QuizDraft, QuizSnapshot } from '../shared/types.ts';
-import { ApiClient, PNG_1x1, startTestServer, type TestServer } from './helpers.ts';
+import { DEFAULT_IMAGE_DISPLAY } from '../shared/imageDisplay.ts';
+import type { DisplayView, ImageDisplay, Question, QuizDraft, QuizSnapshot, SessionCreated, SessionStateMessage } from '../shared/types.ts';
+import { ApiClient, connectSocket, emitAck, PNG_1x1, startTestServer, waitFor, type TestServer } from './helpers.ts';
 
 let srv: TestServer;
 let alice: ApiClient;
@@ -322,6 +324,7 @@ describe('validate and publish', () => {
           points: 1000,
           explanation: 'Basic maths',
           options: saved.options.map((o) => ({ id: o.id, text: o.text, imageKey: null, imageAlt: '', isCorrect: o.isCorrect })),
+          imageDisplay: null,
         },
       ],
     };
@@ -424,5 +427,190 @@ describe('duplicate quiz', () => {
     const longCopy = await alice.post(`/api/quizzes/${long.id}/duplicate`);
     expect(longCopy.body.quiz.title.length).toBe(LIMITS.quizTitle);
     expect(longCopy.body.quiz.title.startsWith('Copy of L')).toBe(true);
+  });
+});
+
+describe('image display settings (per-question framing)', () => {
+  const FRAMED: ImageDisplay = {
+    stage: { fit: 'cover', zoom: 1.5, x: 30, y: 70, size: 'large' },
+    phone: { fit: 'contain', zoom: 1, x: 50, y: 50, size: 'medium', show: false },
+  };
+
+  /** A publishable single-choice question with an uploaded image. */
+  async function imageQuestion(quizTitle = 'Framing') {
+    const quiz = await createQuiz(alice, quizTitle);
+    const up = await upload(alice, quiz.id);
+    expect(up.status).toBe(201);
+    const { question } = await addQuestion(alice, quiz.id);
+    const res = await alice.put(`/api/quizzes/${quiz.id}/questions/${question.id}`, { ...playable(question, 'Which picture?'), imageKey: up.body.key, imageAlt: 'A picture' });
+    expect(res.status).toBe(200);
+    return { quiz, question: res.body.question as Question };
+  }
+
+  const column = (questionId: string) =>
+    one<{ image_display: string | null }>(srv.app.ctx.db, 'SELECT image_display FROM questions WHERE id = ?', questionId)!.image_display;
+
+  it('new and existing questions have no settings (the original look)', async () => {
+    const { quiz, question } = await imageQuestion();
+    expect(question.imageDisplay).toBeNull();
+    expect((await getQuiz(alice, quiz.id)).questions[0].imageDisplay).toBeNull();
+    expect(column(question.id)).toBeNull();
+    const plain = await addQuestion(alice, quiz.id);
+    expect(plain.question.imageDisplay).toBeNull();
+  });
+
+  it('saves settings with the question, bumps the revision and returns them from GET', async () => {
+    const { quiz, question } = await imageQuestion();
+    const res = await alice.put(`/api/quizzes/${quiz.id}/questions/${question.id}`, putBody(question, { imageDisplay: FRAMED }));
+    expect(res.status).toBe(200);
+    const saved: Question = res.body.question;
+    expect(saved.revision).toBe(question.revision + 1);
+    expect(saved.imageDisplay).toEqual(FRAMED);
+    expect(JSON.parse(column(question.id)!)).toEqual(FRAMED);
+    const draft = await getQuiz(alice, quiz.id);
+    expect(draft.questions[0].imageDisplay).toEqual(FRAMED);
+    expect(draft.hasUnpublishedChanges).toBe(true);
+  });
+
+  it('keeps the stored settings when a PUT omits imageDisplay (older clients), and resets on null', async () => {
+    const { quiz, question } = await imageQuestion();
+    const url = `/api/quizzes/${quiz.id}/questions/${question.id}`;
+    const framed: Question = (await alice.put(url, putBody(question, { imageDisplay: FRAMED }))).body.question;
+
+    // An older client: its body has no imageDisplay at all.
+    const { imageDisplay: _omit, ...legacyBody } = putBody(framed, { prompt: 'Edited by an older tab' });
+    expect('imageDisplay' in legacyBody).toBe(false);
+    const kept = await alice.put(url, legacyBody);
+    expect(kept.status).toBe(200);
+    expect(kept.body.question.prompt).toBe('Edited by an older tab');
+    expect(kept.body.question.imageDisplay).toEqual(FRAMED);
+
+    const reset = await alice.put(url, putBody(kept.body.question, { imageDisplay: null }));
+    expect(reset.status).toBe(200);
+    expect(reset.body.question.imageDisplay).toBeNull();
+    expect(column(question.id)).toBeNull();
+  });
+
+  it('stores settings equal to the original look as null, and rejects out-of-range values (400)', async () => {
+    const { quiz, question } = await imageQuestion();
+    const url = `/api/quizzes/${quiz.id}/questions/${question.id}`;
+    const same = await alice.put(url, putBody(question, { imageDisplay: DEFAULT_IMAGE_DISPLAY }));
+    expect(same.status).toBe(200);
+    expect(same.body.question.imageDisplay).toBeNull();
+    expect(column(question.id)).toBeNull();
+
+    const current: Question = same.body.question;
+    expect((await alice.put(url, putBody(current, { imageDisplay: { ...FRAMED, stage: { ...FRAMED.stage, zoom: 5 } } }))).status).toBe(400);
+    expect((await alice.put(url, putBody(current, { imageDisplay: { stage: FRAMED.stage } as unknown as ImageDisplay }))).status).toBe(400);
+    const phoneXL = { ...FRAMED, phone: { ...FRAMED.phone, size: 'xlarge' } } as unknown as ImageDisplay;
+    expect((await alice.put(url, putBody(current, { imageDisplay: phoneXL }))).status).toBe(400);
+    expect((await getQuiz(alice, quiz.id)).questions[0].revision).toBe(current.revision);
+  });
+
+  it('resets the settings when the image is replaced (by an older client) or removed', async () => {
+    const { quiz, question } = await imageQuestion();
+    const url = `/api/quizzes/${quiz.id}/questions/${question.id}`;
+    let q: Question = (await alice.put(url, putBody(question, { imageDisplay: FRAMED }))).body.question;
+    const other = (await upload(alice, quiz.id)).body.key as string;
+
+    // Replaced by an older client (no imageDisplay in the body): framing made for the old picture is dropped.
+    const { imageDisplay: _omit, ...legacyReplace } = putBody(q, { imageKey: other });
+    q = (await alice.put(url, legacyReplace)).body.question;
+    expect(q.imageKey).toBe(other);
+    expect(q.imageDisplay).toBeNull();
+
+    // Replaced together with new settings: the new settings win.
+    const third = (await upload(alice, quiz.id)).body.key as string;
+    q = (await alice.put(url, putBody(q, { imageKey: third, imageDisplay: FRAMED }))).body.question;
+    expect(q.imageDisplay).toEqual(FRAMED);
+
+    // Removed: no picture, no settings (even if the body still carries some).
+    q = (await alice.put(url, putBody(q, { imageKey: null, imageAlt: '', imageDisplay: FRAMED }))).body.question;
+    expect(q.imageKey).toBeNull();
+    expect(q.imageDisplay).toBeNull();
+    expect(column(question.id)).toBeNull();
+  });
+
+  it('copies the settings into published snapshots (null without settings) and into duplicated questions and quizzes', async () => {
+    const { quiz, question } = await imageQuestion('Framing publish');
+    const url = `/api/quizzes/${quiz.id}/questions/${question.id}`;
+    const framed: Question = (await alice.put(url, putBody(question, { imageDisplay: FRAMED }))).body.question;
+    const plainAdded = (await addQuestion(alice, quiz.id)).question;
+    expect((await alice.put(`/api/quizzes/${quiz.id}/questions/${plainAdded.id}`, playable(plainAdded, 'No picture here'))).status).toBe(200);
+
+    expect((await alice.post(`/api/quizzes/${quiz.id}/publish`)).status).toBe(200);
+    const snapshotNow = () =>
+      JSON.parse(one<{ content: string }>(srv.app.ctx.db, 'SELECT content FROM quiz_snapshots WHERE quiz_id = ? AND version = 1', quiz.id)!.content) as QuizSnapshot;
+    expect(snapshotNow().questions[0].imageDisplay).toEqual(FRAMED);
+    expect(snapshotNow().questions[1].imageDisplay).toBeNull();
+
+    // Draft edits never touch the snapshot.
+    const cleared: Question = (await alice.put(url, putBody(framed, { imageDisplay: null }))).body.question;
+    expect(snapshotNow().questions[0].imageDisplay).toEqual(FRAMED);
+    const restored: Question = (await alice.put(url, putBody(cleared, { imageDisplay: FRAMED }))).body.question;
+
+    // Duplicate the question: the copy keeps the picture and its framing.
+    const dup = await alice.post(`/api/quizzes/${quiz.id}/questions/${restored.id}/duplicate`);
+    expect(dup.status).toBe(201);
+    expect(dup.body.question.imageDisplay).toEqual(FRAMED);
+    expect(dup.body.question.imageKey).toBe(restored.imageKey);
+
+    // Duplicate the quiz: new image keys, same framing; the question without a picture stays null.
+    const copy = await alice.post(`/api/quizzes/${quiz.id}/duplicate`);
+    expect(copy.status).toBe(201);
+    const [c0, c1, c2] = (copy.body.quiz as QuizDraft).questions;
+    expect(c0.imageKey).not.toBe(restored.imageKey);
+    expect(c0.imageDisplay).toEqual(FRAMED);
+    expect(c1.imageDisplay).toEqual(FRAMED);
+    expect(c2.imageDisplay).toBeNull();
+  });
+
+  it('live games read the settings from the snapshot; snapshots published before the field existed still play (original look)', async () => {
+    const { quiz, question } = await imageQuestion('Framing live');
+    await alice.put(`/api/quizzes/${quiz.id}/questions/${question.id}`, putBody(question, { imageDisplay: FRAMED }));
+    expect((await alice.post(`/api/quizzes/${quiz.id}/publish`)).status).toBe(200);
+
+    async function firstShownQuestion(snapshotVersion: number) {
+      const created = await alice.post<SessionCreated>(`/api/quizzes/${quiz.id}/sessions`, { snapshotVersion });
+      expect(created.status).toBe(201);
+      const host = await connectSocket(srv.baseUrl, '/game', alice.cookie);
+      const display = await connectSocket(srv.baseUrl, '/game');
+      try {
+        expect(await emitAck(host, 'host:attach', { sessionId: created.body.sessionId })).toEqual({ ok: true });
+        expect(await emitAck(display, 'display:attach', { sessionId: created.body.sessionId })).toEqual({ ok: true });
+        const shown = waitFor<SessionStateMessage<DisplayView>>(display, 'session_state', (m) => !!m.view.question);
+        expect(await emitAck(host, 'host:action', { sessionId: created.body.sessionId, action: 'start' })).toEqual({ ok: true });
+        const q = (await shown).view.question!;
+        await emitAck(host, 'host:action', { sessionId: created.body.sessionId, action: 'cancel' });
+        return q;
+      } finally {
+        host.close();
+        display.close();
+      }
+    }
+
+    const live = await firstShownQuestion(1);
+    expect(live.imageUrl).toBeTruthy();
+    expect(live.imageDisplay).toEqual(FRAMED);
+
+    // A snapshot written before image settings existed: the same JSON without the imageDisplay field.
+    const v1 = JSON.parse(one<{ content: string }>(srv.app.ctx.db, 'SELECT content FROM quiz_snapshots WHERE quiz_id = ? AND version = 1', quiz.id)!.content) as QuizSnapshot;
+    for (const q of v1.questions) delete q.imageDisplay;
+    expect((await alice.post(`/api/quizzes/${quiz.id}/publish`)).status).toBe(200); // v2
+    run(srv.app.ctx.db, 'UPDATE quiz_snapshots SET content = ? WHERE quiz_id = ? AND version = 2', JSON.stringify({ ...v1, version: 2 }), quiz.id);
+    const legacy = await firstShownQuestion(2);
+    expect(legacy.imageUrl).toBeTruthy();
+    expect(legacy.imageDisplay ?? null).toBeNull();
+  });
+
+  it('reads stored values defensively (bad JSON or the original look -> null, partial values filled in)', () => {
+    expect(parseImageDisplay(null)).toBeNull();
+    expect(parseImageDisplay('not json')).toBeNull();
+    expect(parseImageDisplay('42')).toBeNull();
+    expect(parseImageDisplay(JSON.stringify(DEFAULT_IMAGE_DISPLAY))).toBeNull();
+    expect(parseImageDisplay(JSON.stringify({ stage: { zoom: 9, fit: 'cover' } }))).toEqual({
+      ...DEFAULT_IMAGE_DISPLAY,
+      stage: { ...DEFAULT_IMAGE_DISPLAY.stage, fit: 'cover', zoom: 3 },
+    });
   });
 });

@@ -7,7 +7,10 @@
  * answer with random delays/choices. Then it verifies:
  *   - every player received every phase of every question (and the final podium)
  *   - every answer was accepted exactly once (retries are acknowledged as duplicates)
- *   - server points == points recomputed independently from the formula and the answer acks
+ *   - server points + outcome == recomputed independently from the formula (multi-select partial
+ *     credit included) and the answer acks
+ *   - every phone's answer streak == recomputed from its revealed outcomes; final feedback agrees
+ *     with the host's standings
  *   - DB: one answer row per (player, question); sum(players.total_score) == sum(answers.awarded_points)
  *     == sum(score_events.delta)
  * and reports join / answer-ack / broadcast latency (p50 / p95 / max).
@@ -26,13 +29,14 @@ import { performance } from 'node:perf_hooks';
 import { parseArgs } from 'node:util';
 import type { Socket } from 'socket.io-client';
 import { LIMITS } from '../shared/constants.ts';
-import { computePoints, isAnswerCorrect } from '../shared/scoring.ts';
+import { scoreAnswer } from '../shared/scoring.ts';
 import type {
   AnswerAck,
   GameEventName,
   GamePhase,
   HostView,
   JoinLookup,
+  PlayerFeedback,
   PlayerJoinOk,
   PlayerResult,
   PlayerView,
@@ -164,12 +168,14 @@ class Bot {
   playerId = '';
   readonly phases = new Map<number, Set<GamePhase>>();
   readonly answers = new Map<number, BotAnswer>();
-  readonly results = new Map<number, { result: PlayerResult; question: PublicQuestion }>();
+  readonly results = new Map<number, { result: PlayerResult; question: PublicQuestion; feedback: PlayerFeedback | null }>();
   readonly deliveries: Delivery[] = [];
   readonly errors: string[] = [];
   finished = false;
   ended = false;
   finalScore: number | null = null;
+  finalRank: number | null = null;
+  finalFeedback: PlayerFeedback | null = null;
   messageCount = 0;
   private readonly scheduled = new Set<number>();
   private readonly rng: () => number;
@@ -206,10 +212,12 @@ class Bot {
       const delay = this.opts.minDelay + this.rng() * (this.opts.maxDelay - this.opts.minDelay);
       setTimeout(() => void this.answer(q), delay);
     }
-    if (v.phase === 'REVEAL' && v.result && v.question) this.results.set(v.questionIndex, { result: v.result, question: v.question });
+    if (v.phase === 'REVEAL' && v.result && v.question) this.results.set(v.questionIndex, { result: v.result, question: v.question, feedback: v.feedback });
     if (v.phase === 'FINISHED') {
       this.finished = true;
       this.finalScore = v.me.score;
+      this.finalRank = v.me.rank;
+      this.finalFeedback = v.feedback;
     }
     if (v.phase === 'FINISHED' || v.phase === 'CANCELLED') this.ended = true;
   }
@@ -408,6 +416,7 @@ async function run(opts: Options): Promise<boolean> {
     add(`${retries.length} retried submissions acknowledged as duplicates`, badRetries.length === 0, badRetries.length ? `${badRetries.length} bad retries` : undefined);
 
     let recomputed = 0;
+    let partialAnswers = 0;
     const scoreMismatches: string[] = [];
     for (const b of bots) {
       for (const [i, a] of b.answers) {
@@ -416,13 +425,46 @@ async function run(opts: Options): Promise<boolean> {
           scoreMismatches.push(`${b.nickname} Q${i + 1}: no reveal`);
           continue;
         }
-        const correct = isAnswerCorrect(r.question.type, a.optionIds, r.result.correctOptionIds);
-        const expected = computePoints({ basePoints: r.question.points, durationMs: r.question.durationSec * 1000, responseMs: a.ack.responseMs, correct });
+        const expected = scoreAnswer({
+          type: r.question.type,
+          selectedIds: a.optionIds,
+          correctIds: r.result.correctOptionIds,
+          optionCount: r.question.options.length,
+          basePoints: r.question.points,
+          durationMs: r.question.durationSec * 1000,
+          responseMs: a.ack.responseMs,
+        });
         recomputed++;
-        if (expected !== r.result.pointsAwarded || r.result.answered !== true) scoreMismatches.push(`${b.nickname} Q${i + 1}: ${r.result.pointsAwarded} != ${expected}`);
+        if (expected.outcome === 'partial') partialAnswers++;
+        if (expected.points !== r.result.pointsAwarded || expected.outcome !== r.result.outcome || r.result.answered !== true) {
+          scoreMismatches.push(`${b.nickname} Q${i + 1}: ${r.result.pointsAwarded} (${r.result.outcome}) != ${expected.points} (${expected.outcome})`);
+        }
       }
     }
-    add(`server points == independently recomputed points (${recomputed} answers)`, scoreMismatches.length === 0 && recomputed === answerCount, scoreMismatches.slice(0, 5).join('; ') || undefined);
+    add(
+      `server points + outcomes == independently recomputed (${recomputed} answers, ${partialAnswers} with multi-select partial credit)`,
+      scoreMismatches.length === 0 && recomputed === answerCount,
+      scoreMismatches.slice(0, 5).join('; ') || undefined,
+    );
+
+    // Streaks: fully correct extends, anything else (partial included) resets, polls are skipped.
+    const streakMismatches: string[] = [];
+    for (const b of bots) {
+      let streak = 0;
+      for (let i = 0; i < totalQuestions; i++) {
+        const r = b.results.get(i);
+        if (!r) {
+          streakMismatches.push(`${b.nickname} Q${i + 1}: no reveal`);
+          break;
+        }
+        if (r.question.type !== 'poll') streak = r.result.outcome === 'correct' ? streak + 1 : 0;
+        if (r.feedback?.streak !== streak) {
+          streakMismatches.push(`${b.nickname} Q${i + 1}: streak ${r.feedback?.streak} != ${streak}`);
+          break;
+        }
+      }
+    }
+    add(`every phone's answer streak == recomputed from its revealed outcomes`, streakMismatches.length === 0, streakMismatches.slice(0, 5).join('; ') || undefined);
 
     const finalMismatch = bots.filter((b) => b.finalScore !== [...b.results.values()].reduce((s, r) => s + r.result.pointsAwarded, 0));
     add("each player's final score == sum of their awarded points", finalMismatch.length === 0, finalMismatch.slice(0, 5).map((b) => b.nickname).join(', ') || undefined);
@@ -432,6 +474,17 @@ async function run(opts: Options): Promise<boolean> {
       const standings = lastHost.standings ?? [];
       const hostTotal = standings.reduce((s, e) => s + e.score, 0);
       add(`host final standings: ${standings.length} players, total ${hostTotal}`, standings.length === bots.length && hostTotal === botTotal, `bots total ${botTotal}`);
+      // Every phone's final rank / streak / next-rank gap is read off the same standings the host shows.
+      const feedbackMismatches = bots.filter((b) => {
+        const entry = standings.find((e) => e.playerId === b.playerId);
+        const fb = b.finalFeedback;
+        if (!entry || !fb) return true;
+        const ahead = standings.filter((e) => e.score > entry.score);
+        const target = ahead.length ? Math.min(...ahead.map((e) => e.score)) : null;
+        const behind = target === null ? null : target - entry.score;
+        return fb.rank !== entry.rank || b.finalRank !== entry.rank || fb.streak !== entry.streak || (fb.nextUp?.pointsBehind ?? null) !== behind || fb.playerCount !== bots.length;
+      });
+      add('final phone feedback (rank, streak, gap to the next rank) matches the host standings', feedbackMismatches.length === 0, feedbackMismatches.slice(0, 5).map((b) => b.nickname).join(', ') || undefined);
     }
 
     if (server) {

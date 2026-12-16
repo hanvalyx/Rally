@@ -320,9 +320,14 @@ describe('upload size limit', () => {
     const anon = await fetch(`${small.baseUrl}/api/config`);
     expect(anon.status).toBe(200);
     const body: PublicConfig = await anon.json();
-    expect(body).toEqual({ maxUploadBytes: 1000, signupCodeRequired: false });
+    // defaultTheme: startTestServer pins it to 'auto' (ignores any DEFAULT_THEME in the shell).
+    expect(body).toEqual({ maxUploadBytes: 1000, signupCodeRequired: false, defaultTheme: 'auto' });
     // Default server: 5 MB.
-    expect((await new ApiClient(srv.baseUrl).get<PublicConfig>('/api/config')).body).toEqual({ maxUploadBytes: 5 * 1024 * 1024, signupCodeRequired: false });
+    expect((await new ApiClient(srv.baseUrl).get<PublicConfig>('/api/config')).body).toEqual({
+      maxUploadBytes: 5 * 1024 * 1024,
+      signupCodeRequired: false,
+      defaultTheme: 'auto',
+    });
   });
 });
 

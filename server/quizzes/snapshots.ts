@@ -10,7 +10,11 @@ import { validateQuizForPublish } from '../../shared/validation.ts';
 import type { Question, QuizSnapshot, SnapshotQuestion, ValidationIssue } from '../../shared/types.ts';
 import { loadQuestions, requireQuizRow } from './repo.ts';
 
-/** Strip draft-only fields (revision, position, author) to produce a snapshot question. */
+/**
+ * Strip draft-only fields (revision, position, author) to produce a snapshot question.
+ * imageDisplay is always written (null = original look); snapshots published before it existed
+ * simply lack the field, which readers treat as null.
+ */
 export function toSnapshotQuestion(q: Question): SnapshotQuestion {
   return {
     id: q.id,
@@ -22,6 +26,7 @@ export function toSnapshotQuestion(q: Question): SnapshotQuestion {
     points: q.points,
     explanation: q.explanation,
     options: q.options.map((o) => ({ id: o.id, text: o.text, imageKey: o.imageKey, imageAlt: o.imageAlt, isCorrect: o.isCorrect })),
+    imageDisplay: q.imageKey ? (q.imageDisplay ?? null) : null,
   };
 }
 

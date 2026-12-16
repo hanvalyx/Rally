@@ -8,6 +8,7 @@
  *  - An unref'd interval expires idle sessions.
  *  - Parsed snapshots are shared by every in-memory session of the same snapshot.
  *  - resolveJoinPin(): PIN lookups under the join limits (recently ended PINs are not guesses).
+ *  - Each session keeps the theme it was created with (game_sessions.theme), also after a restart.
  */
 import type { AppContext } from '../context.ts';
 import { publicOrigin } from '../context.ts';
@@ -15,7 +16,8 @@ import { tx } from '../db/db.ts';
 import { newId, randomPin, safeEqual, sha256 } from '../lib/crypto.ts';
 import { logger } from '../lib/log.ts';
 import { PIN_LENGTH } from '../../shared/constants.ts';
-import type { QuizSnapshot, SocketError } from '../../shared/types.ts';
+import { resolveTheme } from '../../shared/theme.ts';
+import type { QuizSnapshot, SocketError, ThemeName } from '../../shared/types.ts';
 import { JoinGuard } from './joinGuard.ts';
 import { invalidPlayerToken, RECONNECT_GRACE_MS, socketError, systemClock, type Clock, type GameEmitter, type PlayerState } from './model.ts';
 import {
@@ -33,7 +35,9 @@ import {
   loadPlayers,
   loadScoreEvents,
   rankHistory,
+  rowTheme,
   rowToState,
+  streakHistory,
   type SessionRow,
 } from './repo.ts';
 import { GameSession, type SessionDeps } from './session.ts';
@@ -66,6 +70,8 @@ export interface CreateSessionInput {
   snapshot: QuizSnapshot;
   /** Public origin for join URLs (from the creating request). */
   origin: string;
+  /** Look for everyone in the game (stored in game_sessions.theme). */
+  theme: ThemeName;
 }
 
 export type CreateSessionResult =
@@ -241,6 +247,15 @@ export class GameManager {
     return n;
   }
 
+  /**
+   * Theme for a game started without one: config.defaultTheme, with 'auto' resolved on the SERVER's
+   * local date (this.clock). The client normally sends the host's own resolved theme instead, so a
+   * host's 'auto' follows the host's date, not the server's.
+   */
+  defaultTheme(): ThemeName {
+    return resolveTheme(this.ctx.config.defaultTheme, new Date(this.clock.now()));
+  }
+
   /** Live (non-terminal) sessions hosted by `hostId`. */
   activeForHost(hostId: string): GameSession[] {
     return [...this.sessions.values()].filter((s) => s.hostId === hostId && !s.isTerminal());
@@ -289,7 +304,7 @@ export class GameManager {
       const pin = this.pinFactory();
       if (this.getByPin(pin)) continue; // fast path; the partial unique index is the real guard
       try {
-        insertSessionRow(this.ctx.db, { id, snapshotId: input.snapshotId, quizId: input.quizId, hostId: input.hostId, pin, now });
+        insertSessionRow(this.ctx.db, { id, snapshotId: input.snapshotId, quizId: input.quizId, hostId: input.hostId, pin, theme: input.theme, now });
       } catch (err) {
         if (isUniqueViolation(err)) continue;
         throw err;
@@ -300,6 +315,7 @@ export class GameManager {
           quizId: input.quizId,
           hostId: input.hostId,
           pin,
+          theme: input.theme,
           snapshotId: input.snapshotId,
           snapshot: this.snapshots.get(input.snapshotId) ?? input.snapshot,
           createdAt: now,
@@ -326,6 +342,7 @@ export class GameManager {
         quizId: input.quizId,
         hostId: input.hostId,
         questions: session.totalQuestions,
+        theme: input.theme,
         replacedSessionId: replace?.id,
       });
       if (replace) replace.end('cancelled');
@@ -394,7 +411,7 @@ export class GameManager {
     if (this.sessions.size > 0) logger.info('restored game sessions', { count: this.activeCount() });
   }
 
-  /** Build a GameSession (players, scores, rank history, current answers) from DB rows. */
+  /** Build a GameSession (players, scores, rank + streak history, current answers) from DB rows. */
   private hydrate(row: SessionRow): GameSession | null {
     const db = this.ctx.db;
     const snapshot = this.snapshot(row.snapshot_id);
@@ -405,6 +422,7 @@ export class GameManager {
     const events = loadScoreEvents(db, row.id);
     const lastLockedIndex = lastLockedIndexFor(state, events);
     const { previousRanks, lastPoints } = rankHistory(playerRows, events, lastLockedIndex);
+    const streaks = streakHistory(events, (i) => snapshot.questions[i]?.type, lastLockedIndex);
     const players: PlayerState[] = playerRows.map((p) => ({
       id: p.id,
       nickname: p.nickname,
@@ -414,6 +432,9 @@ export class GameManager {
       lastRank: p.last_rank,
       previousRank: previousRanks.get(p.id) ?? null,
       lastPoints: lastPoints.get(p.id) ?? 0,
+      streak: streaks.get(p.id)?.streak ?? 0,
+      bestStreak: streaks.get(p.id)?.bestStreak ?? 0,
+      streakLost: streaks.get(p.id)?.streakLost ?? 0,
       kicked: p.kicked === 1,
       joinedAt: p.joined_at,
       sockets: new Set<string>(),
@@ -426,6 +447,7 @@ export class GameManager {
         quizId: row.quiz_id,
         hostId: row.host_id,
         pin: row.pin,
+        theme: rowTheme(row),
         snapshotId: row.snapshot_id,
         snapshot,
         createdAt: row.created_at,

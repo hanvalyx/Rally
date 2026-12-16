@@ -16,7 +16,8 @@ export interface BadgeProps extends HTMLAttributes<HTMLSpanElement> {
 // All text/background pairings are ≥ 4.5:1.
 const TONES: Record<BadgeTone, string> = {
   neutral: 'bg-stage-100 text-ink-muted stage:bg-white/10 stage:text-stage-100',
-  info: 'bg-cobalt-soft text-cobalt-strong stage:bg-cobalt/25 stage:text-stage-50',
+  // On stage: Classic keeps the original cobalt-blue tint; Christmas uses an icy tint (its cobalt is holly red).
+  info: 'bg-info-soft text-info stage:bg-cobalt/25 christmas:stage:bg-opt-d/20 stage:text-stage-50',
   success: 'bg-good-soft text-good stage:bg-good-bright/15 stage:text-good-bright',
   warning: 'bg-warn-soft text-warn stage:bg-flare/15 stage:text-flare',
   danger: 'bg-bad-soft text-bad stage:bg-bad-bright/15 stage:text-bad-bright',
@@ -27,7 +28,7 @@ const TONES: Record<BadgeTone, string> = {
 
 const DOTS: Record<BadgeTone, string> = {
   neutral: 'bg-ink-subtle',
-  info: 'bg-cobalt',
+  info: 'bg-info',
   success: 'bg-good',
   warning: 'bg-warn',
   danger: 'bg-bad',

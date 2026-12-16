@@ -57,11 +57,19 @@ const IMAGE_QUESTION: FlowQuestion = {
   durationSec: 15,
   points: 1000,
   explanation: 'A hexagon has six sides — one more than a pentagon.',
+  // Framed separately for the projector (filled, zoomed in) and the phones (whole picture, medium).
+  imageDisplay: {
+    stage: { fit: 'cover', zoom: 1.25, x: 40, y: 60, size: 'large' },
+    phone: { fit: 'contain', zoom: 1, x: 50, y: 50, size: 'medium', show: true },
+  },
 };
 
-/** Plans per question: Q1 single, Q2 multi, Q3 true/false (Margaret skips → host closes), Q4 poll, Q5 image. */
+/**
+ * Plans per question: Q1 single, Q2 multi (Ada answers first but picks only 2 of the 3 correct colours →
+ * partial credit, still below every full answer), Q3 true/false (Margaret skips → host closes), Q4 poll, Q5 image.
+ */
 const PLAYERS: FlowPlayer[] = [
-  { nickname: 'Ada', plan: [{ pick: 'correct', delayMs: 150 }, { pick: 'wrong', delayMs: 300 }, { pick: 'correct', delayMs: 400 }, { pick: 0, delayMs: 500 }, { pick: 'correct', delayMs: 1000 }] },
+  { nickname: 'Ada', plan: [{ pick: 'correct', delayMs: 150 }, { pick: 'partial', delayMs: 100 }, { pick: 'correct', delayMs: 400 }, { pick: 0, delayMs: 500 }, { pick: 'correct', delayMs: 1000 }] },
   { nickname: 'Grace', plan: [{ pick: 'correct', delayMs: 900 }, { pick: 'correct', delayMs: 1200 }, { pick: 'wrong', delayMs: 300 }, { pick: 1, delayMs: 250 }, { pick: 'correct', delayMs: 300 }] },
   { nickname: 'Linus', plan: [{ pick: 'wrong', delayMs: 300 }, { pick: 'correct', delayMs: 250 }, { pick: 'correct', delayMs: 200 }, { pick: 2, delayMs: 700 }, { pick: 'wrong', delayMs: 250 }] },
   { nickname: 'Margaret', plan: [{ pick: 'correct', delayMs: 1600 }, { pick: 'correct', delayMs: 700 }, { pick: 'skip', delayMs: 0 }, { pick: 3, delayMs: 400 }, { pick: 'correct', delayMs: 500 }] },
@@ -88,17 +96,22 @@ async function main(): Promise<number> {
     console.log('\nFinal standings');
     console.log(
       table(
-        ['Rank', 'Player', 'Score', 'Correct', ...result.outcomes.map((o) => `Q${o.index + 1}`)],
+        ['Rank', 'Player', 'Score', 'Correct', 'Partial', 'Streak', ...result.outcomes.map((o) => `Q${o.index + 1}`)],
         result.finalStandings.map((e) => [
           e.rank,
           e.nickname,
           e.score,
           result.outcomes.filter((o) => o.correctNicknames.includes(e.nickname)).length,
+          result.outcomes.filter((o) => o.partialNicknames.includes(e.nickname)).length,
+          e.streak,
           ...result.outcomes.map((o) => o.points[e.nickname]),
         ]),
-        ['r', 'l', 'r', 'r', ...result.outcomes.map(() => 'r' as const)],
+        ['r', 'l', 'r', 'r', 'r', 'r', ...result.outcomes.map(() => 'r' as const)],
       ),
     );
+    const partials = result.outcomes.flatMap((o) => o.partialNicknames.map((n) => `${n} +${o.points[n]} on Q${o.index + 1}`));
+    if (partials.length === 0) throw new Error('the demo is meant to show multi-select partial credit, but nobody earned any');
+    console.log(`\nPartial credit: ${partials.join(', ')}`);
     console.log(
       `\nPodium: ${result.podium.map((e) => `${e.rank}. ${e.nickname}`).join('  ')}` +
         `\nAll ${result.steps.length} steps passed in ${((Date.now() - started) / 1000).toFixed(1)} s ` +

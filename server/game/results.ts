@@ -6,6 +6,7 @@
 import type { DB } from '../db/db.ts';
 import { buildLeaderboard } from '../../shared/scoring.ts';
 import type { QuestionStats, QuizSnapshot, SessionResults } from '../../shared/types.ts';
+import { answerOutcome } from './model.ts';
 import {
   getSnapshotContent,
   lastLockedIndexFor,
@@ -14,6 +15,7 @@ import {
   loadScoreEvents,
   rankHistory,
   rowToState,
+  streakHistory,
   type ScoreEventRow,
   type SessionRow,
 } from './repo.ts';
@@ -33,12 +35,15 @@ export function buildSessionResults(db: DB, row: SessionRow): ResultsBundle | nu
   const active = players.filter((p) => p.kicked === 0);
   const activeIds = new Set(active.map((p) => p.id));
   const events = loadScoreEvents(db, row.id);
-  const { previousRanks, lastPoints } = rankHistory(players, events, lastLockedIndexFor(state, events));
+  const lastLockedIndex = lastLockedIndexFor(state, events);
+  const { previousRanks, lastPoints } = rankHistory(players, events, lastLockedIndex);
+  const streaks = streakHistory(events, (i) => snapshot.questions[i]?.type, lastLockedIndex);
 
   const standings = buildLeaderboard(
     active.map((p) => ({ playerId: p.id, nickname: p.nickname, score: p.total_score })),
     previousRanks,
     lastPoints,
+    new Map([...streaks].map(([id, s]) => [id, s.streak])),
   );
 
   const answers = loadAllAnswers(db, row.id).filter((a) => activeIds.has(a.playerId));
@@ -53,6 +58,7 @@ export function buildSessionResults(db: DB, row: SessionRow): ResultsBundle | nu
       type: q.type,
       answeredCount: qa.length,
       correctCount: qa.filter((a) => a.correct === true).length,
+      partialCount: qa.filter((a) => answerOutcome(q.type, a) === 'partial').length,
       averageResponseMs: qa.length ? Math.round(qa.reduce((sum, a) => sum + a.responseMs, 0) / qa.length) : null,
       counts,
       options: q.options.map((o) => ({ id: o.id, text: o.text, isCorrect: o.isCorrect })),
@@ -104,14 +110,20 @@ export function toCsv(rows: readonly (readonly (string | number | null | undefin
   return rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
 }
 
-/** rank, nickname, score, correct count, then points per question (blank = question not scored for that player). */
+/**
+ * rank, nickname, score, fully correct count, points per question (blank = question not scored for
+ * that player), then the partial-credit count (multi-select). `Partial` is the LAST column so the
+ * pre-partial-credit layout (Rank, Nickname, Score, Correct, Q1…Qn) keeps its column positions for
+ * spreadsheets/scripts that read the export by position.
+ */
 export function resultsCsv(bundle: ResultsBundle): string {
   const { results, snapshot, events } = bundle;
-  const header = ['Rank', 'Nickname', 'Score', 'Correct', ...snapshot.questions.map((_, i) => `Q${i + 1}`)];
+  const header = ['Rank', 'Nickname', 'Score', 'Correct', ...snapshot.questions.map((_, i) => `Q${i + 1}`), 'Partial'];
   const rows = results.standings.map((e) => {
     const pe = events.get(e.playerId) ?? new Map<number, ScoreEventRow>();
     const correct = [...pe.values()].filter((ev) => ev.reason === 'correct').length;
-    return [e.rank, e.nickname, e.score, correct, ...snapshot.questions.map((_, i) => pe.get(i)?.delta ?? null)];
+    const partial = [...pe.values()].filter((ev) => ev.reason === 'partial').length;
+    return [e.rank, e.nickname, e.score, correct, ...snapshot.questions.map((_, i) => pe.get(i)?.delta ?? null), partial];
   });
   return toCsv([header, ...rows]);
 }

@@ -1,14 +1,26 @@
 /**
  * Podium — the final top three. Tied players share a step (competition ranking:
  * "1, 1, 3" puts two names on the top step and the next step is labelled 3rd).
- * Steps rise in order 3rd → 2nd → 1st, then the six answer shapes fall as confetti.
- * Reduced motion: everything appears in place, no confetti.
+ * Steps rise in order 3rd → 2nd → 1st, then the six answer shapes of the current theme fall as
+ * confetti (classic: bolts, hexagons, stars, moons, pluses, drops; christmas: stars, trees,
+ * bells, snowflakes, gifts, baubles).
+ * Christmas theme (useTheme().theme) only: a holly sprig on the winner's step and Santa
+ * (SantaHost, mood "podium") belly-laughing above the lowest step, where the column has the most
+ * room. He sits in a shrink-first slot (he shrinks before names do and never covers names or step
+ * labels); on the stage his speech bubble stays inside that column. By default he is Rally's drawn
+ * cartoon Santa; in Santa mode, `santaPhoto` (host/projector screens only, never phones) puts the
+ * host's own face under the hat. The classic theme is the original podium (no mascot, no holly).
+ * Reduced motion: everything appears in place, no confetti, Santa stands still on his first line.
  */
 import { useMemo, type CSSProperties } from 'react';
 import type { LeaderboardEntry } from '../../../shared/types.ts';
 import { cx } from '../ui/cx.ts';
 import { formatNumber, formatOrdinal } from '../ui/format.ts';
 import { useReducedMotion } from '../ui/useReducedMotion.ts';
+import { isSantaDataUrl, type SantaPhoto } from '../lib/santaPhoto.ts';
+import { useTheme } from '../lib/theme.tsx';
+import { HollySprig } from './Festive.tsx';
+import { SantaHost } from './SantaHost.tsx';
 import { OPTION_STYLES } from './options.ts';
 
 export interface PodiumProps {
@@ -18,6 +30,14 @@ export interface PodiumProps {
   highlightPlayerId?: string | null;
   /** Shape confetti (default true; never under reduced motion). */
   celebrate?: boolean;
+  /** The cartoon Santa mascot laughing beside the steps (default true; Christmas theme only). Decorative. */
+  mascot?: boolean;
+  /**
+   * Santa mode photo from this browser (useSantaPhoto()). When set, Santa wears the host's face
+   * (shown even if `mascot` is false; Christmas theme only, ignored in classic). Never pass it on
+   * players' phones.
+   */
+  santaPhoto?: SantaPhoto | null;
   /** 'stage' (default) projector scale, 'phone' compact. */
   size?: 'stage' | 'phone';
   /** Accessible name. Default "Final podium". */
@@ -51,10 +71,23 @@ const SLOT = [
   { height: 'h-[32%]', block: 'bg-opt-a text-on-opt-a', delay: 0, order: 'order-3' },
 ] as const;
 
-export function Podium({ entries, highlightPlayerId, celebrate = true, size = 'stage', label = 'Final podium', className }: PodiumProps) {
+export function Podium({
+  entries,
+  highlightPlayerId,
+  celebrate = true,
+  mascot = true,
+  santaPhoto,
+  size = 'stage',
+  label = 'Final podium',
+  className,
+}: PodiumProps) {
   const reduced = useReducedMotion();
+  const { theme } = useTheme();
+  const festive = theme === 'christmas';
   const steps = podiumSteps(entries);
   const stage = size === 'stage';
+  const santa = festive && santaPhoto && isSantaDataUrl(santaPhoto.dataUrl) ? santaPhoto : null;
+  const showSanta = festive && (mascot || santa !== null);
 
   if (steps.length === 0) {
     return <p className={cx('text-center text-stage-200', className)}>No one scored this time.</p>;
@@ -78,6 +111,31 @@ export function Podium({ entries, highlightPlayerId, celebrate = true, size = 's
                 {`${formatOrdinal(step.rank)} place${step.players.length > 1 ? ' (tied)' : ''}: ${names}, ${formatNumber(step.players[0].score)} points`}
               </span>
               <div aria-hidden="true" className="flex h-full flex-col justify-end">
+                {/* Santa laughs from the free space above the lowest step; shrinks first if crowded. */}
+                {showSanta && slot === steps.length - 1 ? (
+                  <div
+                    className={cx('flex min-h-0 shrink-[40] items-end justify-center', stage ? 'mb-2 h-[clamp(4.5rem,14vh,9rem)]' : 'mb-1 h-20')}
+                    // A size container, so the speech bubble can bow out when the slot gets squeezed.
+                    style={{ containerType: 'size' }}
+                  >
+                    <div className="festive-pop h-full min-w-0 max-w-full" style={{ animationDelay: `${look.delay + 1100}ms` }}>
+                      <SantaHost
+                        photo={santa?.dataUrl}
+                        adjust={santa?.adjust}
+                        mood="podium"
+                        size="100%"
+                        animated={celebrate}
+                        // The bubble stays inside this column (it shrinks/wraps; bottom-aligned so a tall
+                        // bubble can only grow upward, never over the names below), points toward the
+                        // centre when Santa stands on the rightmost step, and hides when crowded names
+                        // squeeze Santa below 4.5rem (no talking bubble without a Santa).
+                        bubble={!stage ? 'none' : slot === 2 ? 'left' : 'right'}
+                        bubbleClassName="max-w-[11rem] text-[clamp(0.85rem,0.6rem+0.4vw,1.1rem)] [@container_(max-height:4.5rem)]:hidden"
+                        className="h-full items-end!"
+                      />
+                    </div>
+                  </div>
+                ) : null}
                 {/* Names above the step */}
                 <div
                   className="mb-3 flex flex-col items-center gap-1.5 text-center motion-safe:animate-pop-in"
@@ -107,13 +165,21 @@ export function Podium({ entries, highlightPlayerId, celebrate = true, size = 's
                 {/* The step itself */}
                 <div
                   className={cx(
-                    'flex origin-bottom items-start justify-center rounded-t-[1.25rem] shadow-tile motion-safe:animate-rise',
+                    festive
+                      ? 'relative flex origin-bottom items-start justify-center rounded-t-[1.5rem] shadow-tile motion-safe:animate-rise'
+                      : 'flex origin-bottom items-start justify-center rounded-t-[1.25rem] shadow-tile motion-safe:animate-rise',
                     look.height,
                     look.block,
                     stage ? 'pt-4' : 'pt-2',
                   )}
                   style={{ animationDelay: `${look.delay}ms` }}
                 >
+                  {festive && slot === 0 ? (
+                    <HollySprig
+                      size={stage ? 64 : 34}
+                      className={cx('absolute', stage ? '-left-4 -top-3.5 h-auto w-[clamp(2.75rem,1.5rem+2.5vw,4.5rem)]' : '-left-2 -top-2.5')}
+                    />
+                  ) : null}
                   <span className={cx('scoreboard leading-none', stage ? 'text-[clamp(2.5rem,1.5rem+3vw,5.5rem)]' : 'text-4xl')}>
                     {formatOrdinal(step.rank)}
                   </span>
@@ -127,7 +193,10 @@ export function Podium({ entries, highlightPlayerId, celebrate = true, size = 's
   );
 }
 
-/** Falling answer shapes in the option colours. Deterministic positions; plays once. */
+/**
+ * Falling answer shapes in the option colours (the current theme's set: OPTION_STYLES' Icon follows
+ * the theme). Deterministic positions; plays once.
+ */
 function Confetti() {
   const pieces = useMemo(() => {
     const rand = (seed: number) => {

@@ -4,7 +4,10 @@
  */
 import { ALLOWED_IMAGE_MIME, DEFAULT_POINTS, LIMITS, mediaUrl } from '../../../../shared/constants.ts';
 import { isScored, normalizeForType, validateQuestionForPublish } from '../../../../shared/validation.ts';
+import { DEFAULT_IMAGE_DISPLAY, isDefaultImageDisplay, resolveImageDisplay } from '../../../../shared/imageDisplay.ts';
 import type {
+  ImageDisplay,
+  ImageFrame,
   InviteInfo,
   InvitePreview,
   PublicQuestion,
@@ -68,7 +71,52 @@ export function contentOf(q: Question | QuestionContent): QuestionContent {
     points: q.points,
     explanation: q.explanation,
     options: cloneOptions(q.options),
+    imageDisplay: cloneImageDisplay(q.imageDisplay),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Image framing (enhancement 3)
+// ---------------------------------------------------------------------------
+
+function cloneImageDisplay(d: ImageDisplay | null | undefined): ImageDisplay | null {
+  return d ? { stage: { ...d.stage }, phone: { ...d.phone } } : null;
+}
+
+/** Settings as stored: null for the original look, otherwise the resolved (clamped) values. */
+export function normalizeImageDisplay(d: ImageDisplay | null | undefined): ImageDisplay | null {
+  return !d || isDefaultImageDisplay(d) ? null : resolveImageDisplay(d);
+}
+
+/** Same framing? (null / missing / an object equal to the original look are all the same.) */
+export function sameImageDisplay(a: ImageDisplay | null | undefined, b: ImageDisplay | null | undefined): boolean {
+  return JSON.stringify(resolveImageDisplay(a)) === JSON.stringify(resolveImageDisplay(b));
+}
+
+const FIT_WORDS = { contain: 'whole picture', cover: 'fill' } as const;
+const SIZE_WORDS = { small: 'small', medium: 'medium', large: 'large', xlarge: 'extra large' } as const;
+
+function describeFrame(f: ImageFrame & { size: keyof typeof SIZE_WORDS }, def: ImageFrame & { size: string }): string[] {
+  const parts: string[] = [];
+  if (f.fit !== def.fit) parts.push(FIT_WORDS[f.fit]);
+  if (f.zoom !== 1) parts.push(`${formatZoom(f.zoom)} zoom`);
+  if (f.size !== def.size) parts.push(SIZE_WORDS[f.size]);
+  if ((f.fit === 'cover' || f.zoom > 1) && (f.x !== 50 || f.y !== 50)) parts.push(`moved (${Math.round(f.x)}% across, ${Math.round(f.y)}% down)`);
+  return parts;
+}
+
+/** "1.5×" */
+export function formatZoom(zoom: number): string {
+  return `${Math.round(zoom * 100) / 100}×`;
+}
+
+/** One line for the editor / conflict dialog, e.g. "Big screen: fill, 1.5× zoom · Phones: hidden". */
+export function describeImageDisplay(d: ImageDisplay | null | undefined): string {
+  const r = resolveImageDisplay(d);
+  if (isDefaultImageDisplay(r)) return 'Original framing';
+  const stage = describeFrame(r.stage, DEFAULT_IMAGE_DISPLAY.stage);
+  const phone = r.phone.show ? describeFrame(r.phone, DEFAULT_IMAGE_DISPLAY.phone) : ['hidden'];
+  return `Big screen: ${stage.join(', ') || 'original'} · Phones: ${phone.join(', ') || 'original'}`;
 }
 
 /**
@@ -117,6 +165,7 @@ export function toPublicQuestion(id: string, content: QuestionContent, index: nu
     durationSec: content.durationSec,
     points: content.points,
     scored: isScored(content.type),
+    imageDisplay: content.imageKey ? normalizeImageDisplay(content.imageDisplay) : null,
     options: content.options.map((o) => ({
       id: o.id,
       // Empty draft options get a visible placeholder so the preview doesn't show blank tiles.
