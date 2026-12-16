@@ -8,7 +8,7 @@
  *  - StageBackground: snow + lights only in Christmas (and still only when `decorations`).
  *  - JoinBanner / Podium: Santa, holly and the festive frame only in Christmas; classic is the
  *    original layout (a saved Santa-mode photo is ignored).
- *  - Logo: Santa hat in Christmas, the original winner's spark in classic.
+ *  - Logo (Quiz Buddy): Santa hat in Christmas, the "I know!" sparkle in classic.
  *  - HomePage: festive wreath + greeting vs the original tile grid and copy.
  *  - HostControlBar: the "Santa mode" button only in Christmas; the saved photo is left alone.
  *
@@ -78,7 +78,8 @@ const CLASSIC_PATHS = [PATH.bolt, PATH.hexagon, PATH.classicStar, PATH.moon, PAT
 const CHRISTMAS_PATHS = [PATH.festiveStar, PATH.tree, PATH.bell, PATH.snowflake, PATH.gift, PATH.bauble];
 
 const SANTA_HAT_RED = '#e0384a';
-const LOGO_SPARK = 'd="M20 3.6l1.15 3.1 3.1 1.15-3.1 1.15L20 12.1l-1.15-3.1-3.1-1.15 3.1-1.15z"';
+// Classic logo: the Quiz Buddy's "I know!" sparkle (Christmas swaps it for the Santa hat).
+const LOGO_SPARK = 'd="M7 0.9C7.72 3.78 7.72 3.78 10.6 4.5C7.72 5.22 7.72 5.22 7 8.1C6.28 5.22 6.28 5.22 3.4 4.5C6.28 3.78 6.28 3.78 7 0.9Z"';
 /** 1×1 PNG. */
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 const santa = { dataUrl: PNG, adjust: { zoom: 1.2, offsetY: 5, glasses: false } };
@@ -315,7 +316,7 @@ describe('Podium per theme', () => {
 // ---------------------------------------------------------------------------
 
 describe('Logo per theme', () => {
-  it('classic: the original winner spark, no Santa hat; christmas: the Santa hat, no spark', () => {
+  it('classic: the "I know!" sparkle, no Santa hat; christmas: the Santa hat, no sparkle', () => {
     setTheme('classic');
     const classic = html(<LogoMark />);
     expect(classic).toContain(LOGO_SPARK);
