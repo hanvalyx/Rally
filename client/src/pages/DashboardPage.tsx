@@ -7,6 +7,7 @@
  *   POST   /api/quizzes/:id/publish     → before launching when draft / unpublished changes (422 → issues)
  *   POST   /api/quizzes/:id/sessions    → navigate to the host control URL
  *   GET    /api/sessions                → live + recent games
+ * Header: "Christmas cast" opens /cast (the host's two photo-faced characters, pages/cast/CastPage.tsx).
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
@@ -37,6 +38,7 @@ import {
 } from '../ui/icons.tsx';
 import { OPTION_STYLES } from '../game-ui/options.ts';
 import { publishIfNeeded } from './editor/liveGame.ts';
+import { IconCastHat } from './cast/CastIcons.tsx';
 
 type Load<T> = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; data: T };
 
@@ -220,11 +222,17 @@ export default function DashboardPage() {
         title="My quizzes"
         description="Quizzes you own or help write. Start a live game from any quiz you can host."
         actions={
-          showHeaderCreate ? (
-            <Button to="/quiz/new" variant="primary" icon={<IconPlus size={20} />}>
-              Create quiz
+          <>
+            {/* The host's Christmas cast (photo-faced characters on the join screen + lobby): /cast. */}
+            <Button to="/cast" variant="secondary" icon={<IconCastHat size={20} />}>
+              Christmas cast
             </Button>
-          ) : null
+            {showHeaderCreate ? (
+              <Button to="/quiz/new" variant="primary" icon={<IconPlus size={20} />}>
+                Create quiz
+              </Button>
+            ) : null}
+          </>
         }
       />
 

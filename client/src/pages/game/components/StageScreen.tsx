@@ -21,9 +21,18 @@
  * from THIS browser's localStorage (useSantaPhoto) and becomes Santa's face. Host page and /display
  * opened in the same browser both see it; any other device (and every player's phone) has nothing
  * stored, so shows Rally's cartoon Santa.
+ *
+ * Christmas cast (Christmas theme only): the lobby gets a band above the join banner where the
+ * host's two cast characters (view.cast, live-updated by session_state) ride their sleigh across
+ * the screen. The band is its own row in the layout (never on top of the PIN, QR code, address or
+ * roster) and the banner then leaves out its own Santa so the projector isn't crowded. On tall screens
+ * (1080p projectors) the band grows so the faces read from the back of the room. With reduced motion
+ * the sleigh stands still in the middle of the band. The artwork loads on demand (LazyChristmasCast).
+ * The classic theme has no band.
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { PublicQuestion, RevealInfo, StageView } from '../../../../../shared/types.ts';
+import { DEFAULT_CAST } from '../../../../../shared/cast.ts';
+import type { CastMemberView, PublicQuestion, RevealInfo, StageView } from '../../../../../shared/types.ts';
 import {
   AnswerTile,
   CountdownSplash,
@@ -36,8 +45,10 @@ import {
   TimerRing,
   displaySeconds,
 } from '../../../game-ui/index.ts';
-import { cx, ErrorState, formatNumber, formatPin, IconCheck, IconLock, IconPause, IconUsers, Logo, pluralize } from '../../../ui/index.ts';
+import { LazyChristmasCast } from '../../../game-ui/cast/LazyChristmasCast.tsx';
+import { cx, ErrorState, formatNumber, formatPin, IconCheck, IconLock, IconPause, IconUsers, Logo, pluralize, useReducedMotion } from '../../../ui/index.ts';
 import { useSantaPhoto } from '../../../lib/santaPhoto.ts';
+import { useTheme } from '../../../lib/theme.tsx';
 
 export interface StageScreenProps {
   view: StageView;
@@ -67,15 +78,18 @@ function useRingSize(): number {
 export function StageScreen({ view, clockOffsetMs, lobbyExtra, pausedActions, endActions, className }: StageScreenProps) {
   const ringSize = useRingSize();
   const santaPhoto = useSantaPhoto();
+  const { theme } = useTheme();
   const paused = view.phase === 'PAUSED';
   const underlying = paused ? view.pausedFrom ?? 'QUESTION_OPEN' : view.phase;
   const pausedMs = paused ? view.pausedRemainingMs : null;
 
   let body: ReactNode;
   switch (underlying) {
-    case 'LOBBY':
+    case 'LOBBY': {
+      const castBand = theme === 'christmas';
       body = (
-        <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-8">
+        <div className={cx('mx-auto flex w-full max-w-7xl flex-1 flex-col', castBand ? 'gap-[clamp(1rem,2.5vh,2rem)]' : 'gap-8')}>
+          {castBand ? <LobbyCastBand cast={view.cast && view.cast.length > 0 ? view.cast : DEFAULT_CAST} /> : null}
           <JoinBanner
             pin={view.pin}
             joinUrl={view.joinUrl}
@@ -84,11 +98,13 @@ export function StageScreen({ view, clockOffsetMs, lobbyExtra, pausedActions, en
             playerCount={view.playerCount}
             locked={view.joinLocked}
             santaPhoto={santaPhoto}
+            mascot={!castBand}
           />
           {lobbyExtra}
         </div>
       );
       break;
+    }
 
     case 'COUNTDOWN':
       body = (
@@ -252,6 +268,89 @@ export function StageScreen({ view, clockOffsetMs, lobbyExtra, pausedActions, en
 // ---------------------------------------------------------------------------
 // Pieces
 // ---------------------------------------------------------------------------
+
+/** One pass of the sleigh across the band (ms). */
+const SLEIGH_PASS_MS = 26000;
+
+/**
+ * Progress of a pass: glide in, slow down to drift through the middle of the room's view, glide
+ * out, then a short beat off-screen before the next pass. Shared by both nested layers (below), so
+ * their sum stays a single smooth motion.
+ */
+const SLEIGH_PROGRESS: ReadonlyArray<{ offset: number; p: number; easing?: string }> = [
+  { offset: 0, p: 0, easing: 'cubic-bezier(0.3, 0, 0.6, 1)' },
+  { offset: 0.34, p: 0.4, easing: 'linear' },
+  { offset: 0.62, p: 0.6, easing: 'cubic-bezier(0.4, 0, 0.7, 1)' },
+  { offset: 0.94, p: 1 },
+  { offset: 1, p: 1 },
+];
+
+/**
+ * Lobby band (Christmas): the cast's sleigh glides across, left to right, in its own row above the
+ * join banner. Height follows the viewport:
+ *  - under 900px tall: clamp(5rem, 18vh, 12rem), so 720p / 768p projectors keep the PIN and QR code on
+ *    screen;
+ *  - from 900px tall: clamp(12rem, 24vh, 15rem) (240px at 1080p: the faces are ≈ 70px tall, readable
+ *    from the back of the room). To pay for that without pushing the first row of player names under
+ *    the host's control bar, the band sits a little closer to the banner and, on screens wide enough
+ *    that the logo is left of this 80rem column (≥ 1500px), rises into the otherwise empty top bar
+ *    (StageTopBar's 3.5rem row). It stays its own row: never over the PIN, QR code, address or roster.
+ * The band clips its content and fades it out at both ends.
+ *
+ * Motion without a stylesheet: two nested layers move together with the Web Animations API (transform
+ * only). The outer layer is as wide as the band and slides 0 → 100% of its width; the sleigh inside
+ * it slides −100% → 0 of its own width. With the same progress curve their sum runs from "just off the
+ * left edge" to "just off the right edge" whatever the band's and sleigh's sizes. Without motion
+ * (reduced motion, no WAAPI, server render) the inline styles centre the sleigh in the band.
+ */
+function LobbyCastBand({ cast }: { cast: readonly CastMemberView[] }) {
+  const reducedMotion = useReducedMotion();
+  const outerRef = useRef<HTMLDivElement>(null);
+  const sleighRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const outer = outerRef.current;
+    const sleigh = sleighRef.current;
+    if (reducedMotion || !outer || !sleigh || typeof outer.animate !== 'function') return;
+    const frames = (from: number, to: number): Keyframe[] =>
+      SLEIGH_PROGRESS.map(({ offset, p, easing }) => ({ offset, ...(easing ? { easing } : {}), transform: `translateX(${from + (to - from) * p}%)` }));
+    const timing: KeyframeAnimationOptions = { duration: SLEIGH_PASS_MS, iterations: Infinity };
+    const a = outer.animate(frames(0, 100), timing);
+    const b = sleigh.animate(frames(-100, 0), timing);
+    return () => {
+      a.cancel();
+      b.cancel();
+    };
+  }, [reducedMotion]);
+
+  return (
+    <div
+      aria-hidden="true"
+      data-cast-band="lobby"
+      className={cx(
+        'pointer-events-none relative h-[clamp(5rem,18vh,12rem)] w-full shrink-0 overflow-hidden [mask-image:linear-gradient(90deg,transparent,#000_7%,#000_93%,transparent)]',
+        '[@media(min-height:900px)]:-mb-3 [@media(min-height:900px)]:h-[clamp(12rem,24vh,15rem)] [@media(min-height:900px)_and_(min-width:1500px)]:-mt-14',
+      )}
+    >
+      <SnowDrift />
+      <div ref={outerRef} className="absolute inset-0" style={{ transform: 'translateX(50%)' }}>
+        <div ref={sleighRef} className="absolute bottom-0 left-0 top-[7%] flex" style={{ transform: 'translateX(-50%)' }}>
+          <LazyChristmasCast cast={[...cast]} scene="sleigh" className="h-full w-auto" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Soft snowy hills along the bottom of the lobby band (the sleigh's track). */
+function SnowDrift() {
+  return (
+    <svg viewBox="0 0 1200 40" preserveAspectRatio="none" focusable="false" className="absolute inset-x-0 bottom-0 h-[22%] w-full">
+      <path d="M0 22C140 8 260 10 400 18S660 30 800 20S1060 6 1200 16V40H0Z" fill="#ffffff" opacity="0.10" />
+      <path d="M0 32C180 22 330 24 520 30S860 36 1000 28S1140 22 1200 26V40H0Z" fill="#eaf6ff" opacity="0.22" />
+    </svg>
+  );
+}
 
 function TimesUpNotice() {
   return (

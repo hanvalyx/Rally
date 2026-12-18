@@ -17,6 +17,8 @@ const HomePage = lazy(() => import('./pages/HomePage.tsx'));
 const LoginPage = lazy(() => import('./pages/LoginPage.tsx'));
 const RegisterPage = lazy(() => import('./pages/RegisterPage.tsx'));
 const DashboardPage = lazy(() => import('./pages/DashboardPage.tsx'));
+// Christmas cast editor (the host's two photo-faced characters)
+const CastPage = lazy(() => import('./pages/cast/CastPage.tsx'));
 const NotFoundPage = lazy(() => import('./pages/NotFoundPage.tsx'));
 // Authoring & collaboration
 const NewQuizPage = lazy(() => import('./pages/editor/NewQuizPage.tsx'));
@@ -43,6 +45,7 @@ const router = createBrowserRouter([
       { path: '/login', element: page(<LoginPage />) },
       { path: '/register', element: page(<RegisterPage />) },
       { path: '/dashboard', element: authed(<DashboardPage />) },
+      { path: '/cast', element: authed(<CastPage />) },
       { path: '/quiz/new', element: authed(<NewQuizPage />) },
       { path: '/quiz/:quizId/edit', element: authed(<QuizEditorPage />) },
       { path: '/quiz/:quizId/share', element: authed(<SharePage />) },

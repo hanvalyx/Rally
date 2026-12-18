@@ -1,0 +1,304 @@
+/*
+ * Christmas cast motion (client/src/game-ui/cast/ChristmasCast.tsx).
+ *
+ *   - transform / opacity keyframes only; every loop starts and ends on the same frame (seamless).
+ *   - Motion is opt-in twice: the root SVG must carry .cc-anim (not paused / animated) AND the user must
+ *     not prefer reduced motion. Otherwise the drawing's own still pose shows.
+ *   - Pivots are SVG user units of the character box (220 × 280; feet at 110,266, neck at 110,158)
+ *     or of the sleigh scene (520 × 210). transform-box: view-box makes them independent of the
+ *     group's content. Animated groups never have a transform attribute (CSS would override it).
+ *   - Heads move with translate/rotate only: the photo is never squashed (only the body squashes; the
+ *     head keyframes follow the body's top so the two stay attached).
+ *   - Every loop's delay is offset by --cc-delay (set per character), so two characters never move in
+ *     lockstep; lags inside one character (hat tip, head) are negative delays, so no loop ever waits.
+ *
+ * Plain CSS in the `components` layer (like festive.css), so Tailwind utilities passed via className win.
+ */
+
+@layer components {
+  .cc-svg {
+    display: block;
+    flex-shrink: 0;
+    overflow: visible;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  .cc-svg g,
+  .cc-svg path,
+  .cc-svg ellipse {
+    transform-box: view-box;
+  }
+
+  /* name plates on the sleigh: the theme's rounded display face */
+  .cc-name { font-family: var(--font-display, "Fredoka Variable", "Fredoka", ui-rounded, system-ui, sans-serif); }
+
+  /* ---- Pivots (character box) ---------------------------------------------- */
+
+  .cc-move,
+  .cc-body { transform-origin: 110px 266px; }
+  .cc-shadow { transform-origin: 110px 268px; }
+  .cc-head { transform-origin: 110px 160px; }
+  .cc-foot-a { transform-origin: 92px 266px; }
+  .cc-foot-b { transform-origin: 128px 266px; }
+  .cc-side-r .cc-tip { transform-origin: 148px 22px; }
+  .cc-side-l .cc-tip { transform-origin: 72px 22px; }
+  .cc-side-r .cc-arm-wave { transform-origin: 141px 182px; }
+  .cc-side-l .cc-arm-wave { transform-origin: 79px 182px; }
+  .cc-arm-rein { transform-origin: 110px 183px; }
+  .cc-gift-carry { transform-origin: 110px 235px; }
+  /* the little gift dangles from the inner mitten (the side opposite the waving arm) */
+  .cc-side-r .cc-gift-hold { transform-origin: 62px 220px; }
+  .cc-side-l .cc-gift-hold { transform-origin: 158px 220px; }
+
+  /* ---- Pivots (sleigh scene) ------------------------------------------------- */
+
+  .cc-sleigh { transform-origin: 210px 197px; }
+  .cc-deer { transform-origin: 428px 118px; }
+  .cc-deer-lf { transform-origin: 444px 124px; }
+  .cc-deer-lb { transform-origin: 400px 124px; }
+  .cc-load-a { transform-origin: 25px 142px; }
+  .cc-load-b { transform-origin: 25px 106px; }
+  .cc-load-c { transform-origin: 54px 142px; }
+  .cc-load-d { transform-origin: 226px 160px; }
+  .cc-spark,
+  .cc-puff { transform-origin: 0px 0px; }
+
+  /* ---- Keyframes ------------------------------------------------------------------ */
+
+  /* carry: a happy hop-walk, two hops per loop (lean left, then right) */
+  @keyframes cc-hop {
+    0% { transform: translate(0px, 0px) rotate(0deg); animation-timing-function: cubic-bezier(0.3, 0, 0.5, 1); }
+    10% { transform: translate(0px, 1.5px) rotate(-1deg); animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1); }
+    26% { transform: translate(0px, -11px) rotate(-2.5deg); animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.5); }
+    40% { transform: translate(0px, 0px) rotate(-1deg); animation-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1); }
+    50% { transform: translate(0px, 0px) rotate(0deg); animation-timing-function: cubic-bezier(0.3, 0, 0.5, 1); }
+    60% { transform: translate(0px, 1.5px) rotate(1deg); animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1); }
+    76% { transform: translate(0px, -11px) rotate(2.5deg); animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.5); }
+    90% { transform: translate(0px, 0px) rotate(1deg); animation-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1); }
+    100% { transform: translate(0px, 0px) rotate(0deg); }
+  }
+
+  /* the body squashes on take-off and landing, stretches in the air (the head is never scaled) */
+  @keyframes cc-squash {
+    0%, 50%, 100% { transform: scale(1, 1); animation-timing-function: cubic-bezier(0.3, 0, 0.5, 1); }
+    10%, 60% { transform: scale(1.05, 0.95); animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1); }
+    26%, 76% { transform: scale(0.97, 1.03); animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.5); }
+    40%, 90% { transform: scale(1.06, 0.94); animation-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1); }
+  }
+
+  /* the head rides on top of the squashing body (its base is ~96 units above the feet) with a little wobble */
+  @keyframes cc-head-hop {
+    0%, 50%, 100% { transform: translate(0px, 0px) rotate(0deg); animation-timing-function: cubic-bezier(0.3, 0, 0.5, 1); }
+    10% { transform: translate(0px, 4.8px) rotate(1deg); animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1); }
+    26% { transform: translate(0px, -2.9px) rotate(-2deg); animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.5); }
+    40% { transform: translate(0px, 5.8px) rotate(2deg); animation-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1); }
+    60% { transform: translate(0px, 4.8px) rotate(-1deg); animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1); }
+    76% { transform: translate(0px, -2.9px) rotate(2deg); animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.5); }
+    90% { transform: translate(0px, 5.8px) rotate(-2deg); animation-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1); }
+  }
+
+  @keyframes cc-step-a {
+    0%, 12%, 44%, 100% { transform: translate(0px, 0px) rotate(0deg); animation-timing-function: ease-in-out; }
+    27% { transform: translate(-1px, -6px) rotate(-12deg); animation-timing-function: ease-in-out; }
+  }
+
+  @keyframes cc-step-b {
+    0%, 62%, 94%, 100% { transform: translate(0px, 0px) rotate(0deg); animation-timing-function: ease-in-out; }
+    77% { transform: translate(1px, -6px) rotate(12deg); animation-timing-function: ease-in-out; }
+  }
+
+  @keyframes cc-shadow-hop {
+    0%, 50%, 100% { transform: scale(1, 1); opacity: 1; animation-timing-function: cubic-bezier(0.3, 0, 0.5, 1); }
+    10%, 60% { transform: scale(1.04, 1); opacity: 1; animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1); }
+    26%, 76% { transform: scale(0.78, 0.8); opacity: 0.55; animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.5); }
+    40%, 90% { transform: scale(1.06, 1); opacity: 1; animation-timing-function: ease-out; }
+  }
+
+  /* wave / idle: a slow side-to-side sway from the feet */
+  @keyframes cc-sway {
+    0%, 100% { transform: rotate(-2.5deg); animation-timing-function: ease-in-out; }
+    50% { transform: rotate(2.5deg); animation-timing-function: ease-in-out; }
+  }
+
+  /* a soft knee-bounce twice per sway */
+  @keyframes cc-bounce {
+    0%, 50%, 100% { transform: scale(1, 1); animation-timing-function: ease-in-out; }
+    25%, 75% { transform: scale(1.03, 0.97); animation-timing-function: ease-in-out; }
+  }
+
+  /* the head follows the bounce and tilts against the sway */
+  @keyframes cc-head-sway {
+    0%, 100% { transform: translate(0px, 0px) rotate(2.5deg); animation-timing-function: ease-in-out; }
+    25% { transform: translate(0px, 2.9px) rotate(0deg); animation-timing-function: ease-in-out; }
+    50% { transform: translate(0px, 0px) rotate(-2.5deg); animation-timing-function: ease-in-out; }
+    75% { transform: translate(0px, 2.9px) rotate(0deg); animation-timing-function: ease-in-out; }
+  }
+
+  @keyframes cc-wave-r {
+    0%, 100% { transform: rotate(-7deg); animation-timing-function: ease-in-out; }
+    50% { transform: rotate(13deg); animation-timing-function: ease-in-out; }
+  }
+
+  @keyframes cc-wave-l {
+    0%, 100% { transform: rotate(7deg); animation-timing-function: ease-in-out; }
+    50% { transform: rotate(-13deg); animation-timing-function: ease-in-out; }
+  }
+
+  @keyframes cc-dangle {
+    0%, 100% { transform: rotate(-7deg); animation-timing-function: ease-in-out; }
+    50% { transform: rotate(7deg); animation-timing-function: ease-in-out; }
+  }
+
+  @keyframes cc-wobble {
+    0%, 100% { transform: rotate(-2deg); animation-timing-function: ease-in-out; }
+    50% { transform: rotate(2deg); animation-timing-function: ease-in-out; }
+  }
+
+  @keyframes cc-tip {
+    0%, 100% { transform: rotate(-5deg); animation-timing-function: ease-in-out; }
+    50% { transform: rotate(5deg); animation-timing-function: ease-in-out; }
+  }
+
+  @keyframes cc-breathe {
+    0%, 100% { transform: scale(1, 1); animation-timing-function: ease-in-out; }
+    50% { transform: scale(1.015, 0.985); animation-timing-function: ease-in-out; }
+  }
+
+  @keyframes cc-head-idle {
+    0%, 100% { transform: translate(0px, 0px) rotate(-2deg); animation-timing-function: ease-in-out; }
+    50% { transform: translate(0px, 1.6px) rotate(2deg); animation-timing-function: ease-in-out; }
+  }
+
+  /* ride / drive: little bumps of the sleigh ride */
+  @keyframes cc-ride {
+    0%, 100% { transform: translate(0px, 0px); animation-timing-function: ease-in-out; }
+    50% { transform: translate(0px, -2.5px); animation-timing-function: ease-in-out; }
+  }
+
+  @keyframes cc-head-ride {
+    0%, 100% { transform: translate(0px, 0px) rotate(-3deg); animation-timing-function: ease-in-out; }
+    50% { transform: translate(0px, -1.5px) rotate(3deg); animation-timing-function: ease-in-out; }
+  }
+
+  @keyframes cc-rein {
+    0%, 100% { transform: translate(0px, 0px) rotate(-1.5deg); animation-timing-function: ease-in-out; }
+    50% { transform: translate(0px, 2px) rotate(1.5deg); animation-timing-function: ease-in-out; }
+  }
+
+  /* sleigh scene */
+  @keyframes cc-sleigh {
+    0%, 100% { transform: translate(0px, 0px) rotate(-0.8deg); animation-timing-function: ease-in-out; }
+    50% { transform: translate(0px, -5px) rotate(0.8deg); animation-timing-function: ease-in-out; }
+  }
+
+  @keyframes cc-deer {
+    0%, 100% { transform: translate(0px, 2px) rotate(2deg); animation-timing-function: ease-in-out; }
+    50% { transform: translate(0px, -6px) rotate(-3deg); animation-timing-function: ease-in-out; }
+  }
+
+  @keyframes cc-leg-f {
+    0%, 100% { transform: rotate(14deg); animation-timing-function: ease-in-out; }
+    50% { transform: rotate(-18deg); animation-timing-function: ease-in-out; }
+  }
+
+  @keyframes cc-leg-b {
+    0%, 100% { transform: rotate(-14deg); animation-timing-function: ease-in-out; }
+    50% { transform: rotate(18deg); animation-timing-function: ease-in-out; }
+  }
+
+  @keyframes cc-load {
+    0%, 100% { transform: rotate(-3deg); animation-timing-function: ease-in-out; }
+    50% { transform: rotate(3deg); animation-timing-function: ease-in-out; }
+  }
+
+  @keyframes cc-spark {
+    0% { transform: translate(0px, 0px) scale(0.2, 0.2) rotate(0deg); opacity: 0; animation-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1); }
+    30% { transform: translate(-3px, 0px) scale(1, 1) rotate(20deg); opacity: 1; animation-timing-function: ease-in; }
+    100% { transform: translate(-16px, 4px) scale(0.2, 0.2) rotate(70deg); opacity: 0; }
+  }
+
+  @keyframes cc-twinkle {
+    0%, 100% { transform: translate(0px, 0px) scale(0.55, 0.55) rotate(0deg); opacity: 0.35; animation-timing-function: ease-in-out; }
+    50% { transform: translate(0px, 0px) scale(1, 1) rotate(25deg); opacity: 1; animation-timing-function: ease-in-out; }
+  }
+
+  /* bright, short-lived snow puffs (fully white while small, gone before they grow into grey discs) */
+  @keyframes cc-puff {
+    0% { transform: translate(0px, 0px) scale(0.4, 0.4); opacity: 0; animation-timing-function: ease-out; }
+    12% { transform: translate(-5px, -1px) scale(0.8, 0.8); opacity: 1; animation-timing-function: ease-out; }
+    40% { transform: translate(-17px, -5px) scale(1.1, 1.1); opacity: 0.85; animation-timing-function: ease-in; }
+    70% { transform: translate(-27px, -7.5px) scale(1.3, 1.3); opacity: 0.1; animation-timing-function: linear; }
+    100% { transform: translate(-34px, -9px) scale(1.5, 1.5); opacity: 0; }
+  }
+
+  /* ---- Motion (opt-in) --------------------------------------------------------------- */
+
+  @media (prefers-reduced-motion: no-preference) {
+    /* carry: hop-walk with the present */
+    .cc-anim .cc-pose-carry .cc-move { animation: cc-hop 1.6s linear infinite; animation-delay: var(--cc-delay, 0s); }
+    .cc-anim .cc-pose-carry .cc-body { animation: cc-squash 1.6s linear infinite; animation-delay: var(--cc-delay, 0s); }
+    .cc-anim .cc-pose-carry .cc-head { animation: cc-head-hop 1.6s linear infinite; animation-delay: var(--cc-delay, 0s); }
+    .cc-anim .cc-pose-carry .cc-shadow { animation: cc-shadow-hop 1.6s linear infinite; animation-delay: var(--cc-delay, 0s); }
+    .cc-anim .cc-pose-carry .cc-foot-a { animation: cc-step-a 1.6s linear infinite; animation-delay: var(--cc-delay, 0s); }
+    .cc-anim .cc-pose-carry .cc-foot-b { animation: cc-step-b 1.6s linear infinite; animation-delay: var(--cc-delay, 0s); }
+    .cc-anim .cc-pose-carry .cc-tip { animation: cc-tip 0.8s linear infinite; animation-delay: calc(var(--cc-delay, 0s) - 0.6s); }
+    .cc-anim .cc-pose-carry .cc-gift-carry { animation: cc-wobble 0.8s linear infinite; animation-delay: calc(var(--cc-delay, 0s) - 0.5s); }
+
+    /* wave: sway, knee-bounce, wave hello, dangle the little gift */
+    .cc-anim .cc-pose-wave .cc-move { animation: cc-sway 3.2s linear infinite; animation-delay: var(--cc-delay, 0s); }
+    .cc-anim .cc-pose-wave .cc-body { animation: cc-bounce 3.2s linear infinite; animation-delay: var(--cc-delay, 0s); }
+    .cc-anim .cc-pose-wave .cc-head { animation: cc-head-sway 3.2s linear infinite; animation-delay: var(--cc-delay, 0s); }
+    .cc-anim .cc-pose-wave .cc-tip { animation: cc-tip 3.2s linear infinite; animation-delay: calc(var(--cc-delay, 0s) - 2.2s); }
+    .cc-anim .cc-pose-wave.cc-side-r .cc-arm-wave { animation: cc-wave-r 1.1s linear infinite; animation-delay: var(--cc-delay, 0s); }
+    .cc-anim .cc-pose-wave.cc-side-l .cc-arm-wave { animation: cc-wave-l 1.1s linear infinite; animation-delay: var(--cc-delay, 0s); }
+    .cc-anim .cc-pose-wave .cc-gift-hold { animation: cc-dangle 1.6s linear infinite; animation-delay: calc(var(--cc-delay, 0s) - 0.3s); }
+
+    /* idle: breathe, look around */
+    .cc-anim .cc-pose-idle .cc-move { animation: cc-sway 4s linear infinite; animation-delay: var(--cc-delay, 0s); }
+    .cc-anim .cc-pose-idle .cc-body { animation: cc-breathe 4s linear infinite; animation-delay: var(--cc-delay, 0s); }
+    .cc-anim .cc-pose-idle .cc-head { animation: cc-head-idle 4s linear infinite; animation-delay: calc(var(--cc-delay, 0s) - 2s); }
+    .cc-anim .cc-pose-idle .cc-tip { animation: cc-tip 4s linear infinite; animation-delay: calc(var(--cc-delay, 0s) - 3s); }
+
+    /* ride (back seat): bumps, head tilt, wave */
+    .cc-anim .cc-pose-ride .cc-move,
+    .cc-anim .cc-pose-drive .cc-move { animation: cc-ride 0.9s linear infinite; animation-delay: var(--cc-delay, 0s); }
+    .cc-anim .cc-pose-ride .cc-head,
+    .cc-anim .cc-pose-drive .cc-head { animation: cc-head-ride 2.6s linear infinite; animation-delay: calc(var(--cc-delay, 0s) - 0.4s); }
+    .cc-anim .cc-pose-ride .cc-tip,
+    .cc-anim .cc-pose-drive .cc-tip { animation: cc-tip 1.3s linear infinite; animation-delay: calc(var(--cc-delay, 0s) - 0.9s); }
+    .cc-anim .cc-pose-ride.cc-side-r .cc-arm-wave { animation: cc-wave-r 1.1s linear infinite; animation-delay: var(--cc-delay, 0s); }
+    .cc-anim .cc-pose-ride.cc-side-l .cc-arm-wave { animation: cc-wave-l 1.1s linear infinite; animation-delay: var(--cc-delay, 0s); }
+    .cc-anim .cc-pose-drive .cc-arm-rein { animation: cc-rein 0.9s linear infinite; animation-delay: calc(var(--cc-delay, 0s) - 0.2s); }
+
+    /* sleigh scene */
+    .cc-anim .cc-sleigh { animation: cc-sleigh 2.4s linear infinite; }
+    .cc-anim .cc-deer { animation: cc-deer 0.9s linear infinite; animation-delay: -0.2s; }
+    .cc-anim .cc-deer-lf { animation: cc-leg-f 0.9s linear infinite; animation-delay: -0.2s; }
+    .cc-anim .cc-deer-lb { animation: cc-leg-b 0.9s linear infinite; animation-delay: -0.2s; }
+    .cc-anim .cc-load-a { animation: cc-load 2.2s linear infinite; animation-delay: -0.7s; }
+    .cc-anim .cc-load-b { animation: cc-load 1.5s linear infinite; animation-delay: -0.2s; }
+    .cc-anim .cc-load-c { animation: cc-load 1.9s linear infinite; animation-delay: -1.3s; }
+    .cc-anim .cc-load-d { animation: cc-load 2.6s linear infinite; animation-delay: -0.9s; }
+    .cc-anim .cc-scene-sleigh .cc-spark { animation: cc-spark 1.8s linear infinite; }
+    .cc-anim .cc-scene-sleigh .cc-spark-2 { animation-delay: -0.36s; }
+    .cc-anim .cc-scene-sleigh .cc-spark-3 { animation-delay: -0.72s; }
+    .cc-anim .cc-scene-sleigh .cc-spark-4 { animation-delay: -1.08s; }
+    .cc-anim .cc-scene-sleigh .cc-spark-5 { animation-delay: -1.44s; }
+    .cc-anim .cc-scene-sleigh .cc-puff { animation: cc-puff 1.2s linear infinite; }
+    .cc-anim .cc-scene-sleigh .cc-puff-2 { animation-delay: -0.4s; }
+    .cc-anim .cc-scene-sleigh .cc-puff-3 { animation-delay: -0.8s; }
+
+    /* duo sparkles twinkle in place */
+    .cc-anim.cc-scene-duo .cc-spark { animation: cc-twinkle 2.4s linear infinite; }
+    .cc-anim.cc-scene-duo .cc-spark-3 { animation-delay: -0.8s; }
+    .cc-anim.cc-scene-duo .cc-spark-4 { animation-delay: -1.6s; }
+  }
+
+  /* Windows high contrast: keep the drawing, drop the decoration-only sparkles. */
+  @media (forced-colors: active) {
+    .cc-spark,
+    .cc-puff { display: none; }
+  }
+}

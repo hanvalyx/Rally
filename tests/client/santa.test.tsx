@@ -23,6 +23,7 @@ import { act, type ReactNode } from 'react';
 import { renderToString } from 'react-dom/server';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import type { HostView, LeaderboardEntry } from '../../shared/types.ts';
+import { DEFAULT_CAST } from '../../shared/cast.ts';
 import { resetTestTheme, setTestTheme as setTheme } from './themeTestUtils.ts';
 import {
   clearSantaPhoto,
@@ -639,6 +640,7 @@ function hostView(extra: Partial<HostView> = {}): HostView {
   return {
     role: 'host',
     theme: 'christmas',
+    cast: [...DEFAULT_CAST],
     sessionId: 's1',
     pin: '482913',
     joinUrl: 'http://rally.test/join/482913',

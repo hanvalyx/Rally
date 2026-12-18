@@ -24,6 +24,7 @@ import { quizzesRouter } from './quizzes/routes.ts';
 import { invitesRouter } from './invites/routes.ts';
 import { mediaServeRouter, mediaUploadRouter } from './media/routes.ts';
 import { sessionsRouter } from './sessions/routes.ts';
+import { castRouter } from './cast/routes.ts';
 import { registerEditorNamespace } from './realtime/editorNamespace.ts';
 import { registerGameNamespace } from './realtime/gameNamespace.ts';
 import { GameManager } from './game/manager.ts';
@@ -111,6 +112,7 @@ export function createApp(overrides: Partial<AppConfig> = {}): RunningApp {
   app.use('/api/quizzes', quizzesRouter(ctx));
   app.use('/api/quizzes', mediaUploadRouter(ctx));
   app.use('/api/invites', invitesRouter(ctx));
+  app.use('/api/cast', castRouter(ctx));
   app.use('/api', sessionsRouter(ctx));
   app.use('/api', (_req, _res, next) => next(notFound('Unknown API route')));
   app.use('/media', mediaServeRouter(ctx));

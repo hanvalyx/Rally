@@ -14,11 +14,12 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useParams } from 'react-router';
-import type { JoinLookup, PlayerView, ThemeName } from '../../../../shared/types.ts';
+import { DEFAULT_CAST } from '../../../../shared/cast.ts';
+import type { CastMemberView, JoinLookup, PlayerView, ThemeName } from '../../../../shared/types.ts';
 import { pinSchema } from '../../../../shared/validation.ts';
 import { ApiError, apiGet, errorMessage } from '../../lib/api.ts';
 import { isAckError, newClientId, useGameConnection, type GameClientError } from '../../lib/gameClient.ts';
-import { useGameTheme } from '../../lib/theme.tsx';
+import { useGameTheme, useTheme } from '../../lib/theme.tsx';
 import { ConnectionBanner, decorationsForPhase, outcomeSummary, PlayerStatusBar, StageBackground } from '../../game-ui/index.ts';
 import { Button, formatNumber, formatOrdinal, IconRefresh, Spinner } from '../../ui/index.ts';
 import {
@@ -36,7 +37,7 @@ import {
   revealKind,
   TimesUpScreen,
 } from './components/PlayerScreens.tsx';
-import { JoinHeader, JoinProblemScreen, NicknameForm, PinEntryForm, type JoinProblem } from './components/JoinForms.tsx';
+import { JoinCastStage, JoinHeader, JoinProblemScreen, NicknameForm, PinEntryForm, type JoinProblem } from './components/JoinForms.tsx';
 import { useDocumentTitle } from './components/hooks.ts';
 import {
   clearPlayer,
@@ -62,15 +63,20 @@ export default function JoinPage() {
 function PinEntryPage({ rawPin }: { rawPin?: string }) {
   const navigate = useNavigate();
   useDocumentTitle('Join a game · Rally');
+  // Christmas: the cast greets players. Without a PIN the host is unknown → the default cartoon duo.
+  const castScene = useTheme().theme === 'christmas';
+  const form = (
+    <PinEntryForm
+      initialPin={rawPin ? rawPin.replace(/\D/g, '').slice(0, 6) : ''}
+      initialError={rawPin ? "That PIN doesn't look right — it has 6 digits." : null}
+      onSubmit={(pin) => navigate(`/join/${pin}`)}
+    />
+  );
   return (
     <StageBackground className="flex flex-col">
       <JoinHeader />
-      <main id="main" className="mx-auto flex w-full max-w-md flex-1 flex-col">
-        <PinEntryForm
-          initialPin={rawPin ? rawPin.replace(/\D/g, '').slice(0, 6) : ''}
-          initialError={rawPin ? "That PIN doesn't look right — it has 6 digits." : null}
-          onSubmit={(pin) => navigate(`/join/${pin}`)}
-        />
+      <main id="main" className={joinMainClass(castScene, 'max-w-md')}>
+        {castScene ? <JoinCastStage cast={DEFAULT_CAST}>{form}</JoinCastStage> : form}
       </main>
     </StageBackground>
   );
@@ -95,6 +101,16 @@ interface Submission extends PendingAnswer {
   message?: string;
 }
 
+/** `<main>` width for the join screens: wider when the Christmas cast stands beside the form. */
+function joinMainClass(castScene: boolean, plainWidth: 'max-w-md' | 'max-w-xl'): string {
+  return `mx-auto flex w-full ${castScene ? 'max-w-5xl' : plainWidth} flex-1 flex-col`;
+}
+
+/** The host's cast from a PIN lookup (null if the server sent none). */
+function castOf(lookup: JoinLookup): CastMemberView[] | null {
+  return Array.isArray(lookup.cast) && lookup.cast.length > 0 ? lookup.cast : null;
+}
+
 /** Answer errors that mean "keep it and send again after resume". */
 const RETRY_LATER: ReadonlySet<GameClientError['code']> = new Set(['offline', 'timeout', 'unauthorized']);
 
@@ -110,6 +126,8 @@ function JoinFlow({ pin }: { pin: string }) {
   const [announcement, setAnnouncement] = useState('');
   /** The game's theme as last seen (lookup, then views), kept for the kicked / ended screens. */
   const [gameTheme, setGameTheme] = useState<ThemeName | null>(null);
+  /** The host's Christmas cast from the PIN lookup (shown around the nickname form and in the lobby). */
+  const [hostCast, setHostCast] = useState<CastMemberView[] | null>(null);
 
   // Refs mirror state for socket callbacks (which outlive renders).
   const stageRef = useRef<Stage>(stage);
@@ -153,6 +171,7 @@ function JoinFlow({ pin }: { pin: string }) {
     if (viewTheme) setGameTheme(viewTheme);
   }, [viewTheme]);
   useGameTheme(viewTheme ?? gameTheme);
+  const { theme } = useTheme();
 
   // ---------------------------------------------------------------- lookup
 
@@ -171,7 +190,10 @@ function JoinFlow({ pin }: { pin: string }) {
         else problem = { reason: 'error', message: errorMessage(err) };
       }
       if (cancelled) return;
-      if (lookup) setGameTheme(lookup.theme);
+      if (lookup) {
+        setGameTheme(lookup.theme);
+        setHostCast(castOf(lookup));
+      }
 
       if (stored) {
         if (lookup && lookup.sessionId !== stored.sessionId) {
@@ -446,6 +468,7 @@ function JoinFlow({ pin }: { pin: string }) {
 
   let content: ReactNode;
   let showStatusBar = false;
+  const festive = theme === 'christmas';
 
   switch (stage.kind) {
     case 'lookup':
@@ -481,6 +504,8 @@ function JoinFlow({ pin }: { pin: string }) {
           onSubmit={(nickname) => void join(nickname)}
         />
       );
+      // Christmas: the PIN is known now, so the host's own cast stands around the form.
+      if (festive) content = <JoinCastStage cast={castOf(stage.lookup) ?? DEFAULT_CAST}>{content}</JoinCastStage>;
       break;
     case 'resuming':
       content = stage.error ? (
@@ -523,7 +548,7 @@ function JoinFlow({ pin }: { pin: string }) {
     const q = v.question;
     switch (v.phase) {
       case 'LOBBY':
-        return <LobbyScreen view={v} />;
+        return <LobbyScreen view={v} cast={hostCast ?? DEFAULT_CAST} />;
       case 'COUNTDOWN':
         return <CountdownScreen view={v} clockOffsetMs={game.clockOffsetMs} />;
       case 'QUESTION_OPEN': {
@@ -600,7 +625,7 @@ function JoinFlow({ pin }: { pin: string }) {
       ) : (
         <JoinHeader />
       )}
-      <main id="main" className="mx-auto flex w-full max-w-xl flex-1 flex-col">
+      <main id="main" className={joinMainClass(festive && stage.kind === 'nickname', 'max-w-xl')}>
         {content}
       </main>
       <p aria-live="polite" className="sr-only">

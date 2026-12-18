@@ -9,6 +9,8 @@
  *  - Parsed snapshots are shared by every in-memory session of the same snapshot.
  *  - resolveJoinPin(): PIN lookups under the join limits (recently ended PINs are not guesses).
  *  - Each session keeps the theme it was created with (game_sessions.theme), also after a restart.
+ *  - Each session caches its HOST's Christmas cast (server/cast/repo.ts) for StageView / JoinLookup;
+ *    castChanged() refreshes it and re-broadcasts when the host edits the cast.
  */
 import type { AppContext } from '../context.ts';
 import { publicOrigin } from '../context.ts';
@@ -18,6 +20,7 @@ import { logger } from '../lib/log.ts';
 import { PIN_LENGTH } from '../../shared/constants.ts';
 import { resolveTheme } from '../../shared/theme.ts';
 import type { QuizSnapshot, SocketError, ThemeName } from '../../shared/types.ts';
+import { loadCastViews } from '../cast/repo.ts';
 import { JoinGuard } from './joinGuard.ts';
 import { invalidPlayerToken, RECONNECT_GRACE_MS, socketError, systemClock, type Clock, type GameEmitter, type PlayerState } from './model.ts';
 import {
@@ -261,6 +264,28 @@ export class GameManager {
     return [...this.sessions.values()].filter((s) => s.hostId === hostId && !s.isTerminal());
   }
 
+  /**
+   * In-process notification from the cast API (server/cast/routes.ts): `hostId` saved or reset a cast
+   * slot. Every in-memory session of that host (live, awaiting eviction, or a cached ended copy) gets
+   * the new cast; live ones push it to their host + display right away, so an open lobby updates.
+   */
+  castChanged(hostId: string): void {
+    if (this.closed) return;
+    const mine = new Set<GameSession>();
+    for (const s of this.sessions.values()) if (s.hostId === hostId) mine.add(s);
+    for (const { session } of this.endedCache.values()) if (session.hostId === hostId) mine.add(session);
+    if (mine.size === 0) return;
+    const cast = loadCastViews(this.ctx.db, hostId);
+    for (const s of mine) {
+      try {
+        s.setCast(cast);
+      } catch (err) {
+        // The cast is saved either way; a failed push only delays the update until the next broadcast.
+        logger.error('cast_refresh_failed', { sessionId: s.id, err: err instanceof Error ? err.stack : String(err) });
+      }
+    }
+  }
+
   private cachedEnded(sessionId: string): GameSession | undefined {
     const hit = this.endedCache.get(sessionId);
     if (!hit) return undefined;
@@ -316,6 +341,7 @@ export class GameManager {
           hostId: input.hostId,
           pin,
           theme: input.theme,
+          cast: loadCastViews(this.ctx.db, input.hostId),
           snapshotId: input.snapshotId,
           snapshot: this.snapshots.get(input.snapshotId) ?? input.snapshot,
           createdAt: now,
@@ -448,6 +474,7 @@ export class GameManager {
         hostId: row.host_id,
         pin: row.pin,
         theme: rowTheme(row),
+        cast: loadCastViews(db, row.host_id),
         snapshotId: row.snapshot_id,
         snapshot,
         createdAt: row.created_at,

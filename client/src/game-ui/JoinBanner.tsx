@@ -11,6 +11,8 @@
  * host + projector screens only, never phones) and the host's own photo becomes Santa's face.
  * Santa is too big for the slot beside the PIN, so the row grows taller instead; the PIN, address
  * and QR code keep their sizes. The compact strip is the same in both themes.
+ * `mascot={false}` leaves Santa out (the lobby does this while the Christmas cast's sleigh band is
+ * shown above the banner); the rest of the festive banner is unchanged.
  */
 import { cx } from '../ui/cx.ts';
 import { formatPin, pluralize } from '../ui/format.ts';
@@ -37,6 +39,12 @@ export interface JoinBannerProps {
    * only on host/projector screens (never on players' phones).
    */
   santaPhoto?: SantaPhoto | null;
+  /**
+   * Christmas theme: show Santa in the player-count row (default true). The lobby passes false
+   * while the Christmas cast's sleigh band is on screen, so the projector shows one set of
+   * characters, not three; the holly, stitched frame, PIN, address and QR code stay the same.
+   */
+  mascot?: boolean;
   className?: string;
 }
 
@@ -50,7 +58,7 @@ export function joinAddress(joinUrl: string): string {
   }
 }
 
-export function JoinBanner({ pin, joinUrl, qrSrc, quizTitle, playerCount, locked, layout = 'full', santaPhoto, className }: JoinBannerProps) {
+export function JoinBanner({ pin, joinUrl, qrSrc, quizTitle, playerCount, locked, layout = 'full', santaPhoto, mascot = true, className }: JoinBannerProps) {
   const { theme } = useTheme();
   const festive = theme === 'christmas';
   const address = joinAddress(joinUrl);
@@ -121,7 +129,7 @@ export function JoinBanner({ pin, joinUrl, qrSrc, quizTitle, playerCount, locked
               <IconLock size={20} /> Joining is locked
             </p>
           ) : null}
-          {festive ? (
+          {festive && mascot ? (
             <SantaHost
               photo={santa?.dataUrl}
               adjust={santa?.adjust}

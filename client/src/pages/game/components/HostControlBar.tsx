@@ -10,6 +10,9 @@
  * uploaded, never shown on players' phones. In the classic theme there is no Santa, so the button
  * is hidden; a saved photo stays in localStorage untouched for the next Christmas game.
  *
+ * "Edit cast" (Christmas theme, lobby only — where the cast is shown) opens /cast in a new tab: the host's
+ * Christmas cast editor (pages/cast/CastPage.tsx). Saving there pushes the new characters to this lobby.
+ *
  * Sound (optional `sound` prop, from useGameAudio): a one-click "Sound" on/off toggle (speaker icon only
  * below 2xl) and a small button opening the volume slider in a popover, in the utilities (both themes),
  * saved in localStorage 'rally:sound'. Compact on purpose, so the bar keeps one row on laptop screens.
@@ -44,6 +47,7 @@ import {
   cx,
   Dialog,
   IconAlert,
+  IconEdit,
   IconImage,
   IconTrash,
   Spinner,
@@ -275,6 +279,12 @@ export function HostControlBar({
             </Button>
           ) : null}
           {sound ? <SoundControls audio={sound} variant="host" /> : null}
+          {santaMode && view.phase === 'LOBBY' ? (
+            <Button size="sm" variant="ghost" icon={<IconEdit size={18} />} href="/cast" target="_blank" rel="noopener">
+              Edit cast
+              <span className="sr-only"> (opens in a new tab)</span>
+            </Button>
+          ) : null}
           {santaMode ? (
             <Button size="sm" variant="ghost" icon={<IconSantaHat size={18} />} onClick={() => setSantaOpen(true)} aria-haspopup="dialog">
               Santa mode

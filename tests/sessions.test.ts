@@ -345,7 +345,18 @@ describe('public endpoints', () => {
     const created = (await client(w.owner.cookie).post<SessionCreated>(`/api/quizzes/${w.quiz.quizId}/sessions`, {})).body;
     const res = await client().get<JoinLookup>(`/api/join/${created.pin}`);
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ theme: created.theme, sessionId: created.sessionId, quizTitle: 'Friday Rally', phase: 'LOBBY', joinable: true });
+    expect(res.body).toEqual({
+      theme: created.theme,
+      // The host has no Christmas cast saved: both default slots (cartoon faces). See tests/cast.test.ts.
+      cast: [
+        { slot: 1, name: '', costume: 'santa', headUrl: null },
+        { slot: 2, name: '', costume: 'elf', headUrl: null },
+      ],
+      sessionId: created.sessionId,
+      quizTitle: 'Friday Rally',
+      phase: 'LOBBY',
+      joinable: true,
+    });
     const other = created.pin === '111111' ? '222222' : '111111';
     expect((await client().get(`/api/join/${other}`)).status).toBe(404);
     expect((await client().get('/api/join/abc')).status).toBe(404);

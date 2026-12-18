@@ -52,6 +52,7 @@ See `server/db/migrations/001_init.sql`. Key rules:
 - `answers` unique `(session_id, player_id, question_index)`; `score_events` unique per player per question; active PIN unique (partial index).
 - `game_sessions.theme` (migration `004_session_theme.sql`): `classic` | `christmas` (CHECK), fixed when the game is created; rows from before the migration are `classic` (the only look that existed then). See §9 "Themes".
 - Migration `005_image_display_partial_credit.sql` (additive, every existing row preserved): `questions.image_display` (JSON `ImageDisplay`, NULL = the original look), `answers.accuracy` (0–1; NULL for polls and for answers recorded before partial credit — `is_correct` says which), `score_events.reason` also allows `partial` (table rebuilt with all rows copied).
+- Migration `006_christmas_cast.sql` (additive): `cast_members` — one row per (host account, slot 1 \| 2) of the Christmas cast (§5 "Christmas cast"); no row = that slot's defaults.
 - **Migrations are append-only.** `migrate()` skips any file name already recorded in `schema_migrations`, so editing a file that has been applied anywhere (a developer's `data/rally.db`, Render) never reaches that database and its schema silently drifts from fresh installs. Treat every existing file — 005 included — as frozen; put further schema changes in a new `006_*.sql`.
 
 ## 4. Security baseline (all modules)
@@ -61,7 +62,7 @@ See `server/db/migrations/001_init.sql`. Key rules:
 - Authorize every route: `currentUser(req)` (401) then `requireQuizCapability(db, user.id, quizId, cap)`.
 - Throw `HttpError` helpers from `server/lib/http.ts`; never `res.status(500)` by hand.
 - Never log tokens, passwords, cookies. Never return `password_hash`, `token_hash`, `reconnect_token_hash`.
-- Rate limits (in-memory, per IP unless noted): register 5/10min, login 10/min, invite redeem 20/min, invite create 30/hour per user, media upload 60/10min per user, socket events 30/sec per socket (drop excess). PIN lookups and player joins use the NAT-friendly policy in §8 "Joining and rate limits"; session creation, duplication and per-account media quota limits are described in §5 and docs/DEPLOYMENT.md.
+- Rate limits (in-memory, per IP unless noted): register 5/10min, login 10/min, invite redeem 20/min, invite create 30/hour per user, media upload 60/10min per user, Christmas cast writes 30/10min per user, socket events 30/sec per socket (drop excess). PIN lookups and player joins use the NAT-friendly policy in §8 "Joining and rate limits"; session creation, duplication and per-account media quota limits are described in §5 and docs/DEPLOYMENT.md.
 - Uploads: max `MAX_UPLOAD_BYTES` (5 MB); accept PNG/JPEG/GIF/WebP **detected by magic bytes** (ignore client MIME/extension); parse width/height from the header, reject >6000px either side or 0; store under a random key `<22+ char base64url>.<ext>`; serve with `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'`, `Cache-Control: public, max-age=31536000, immutable`. SVG is rejected (script risk).
 - Correct answers are **never** sent to players/display before REVEAL. Scores are computed only on the server from server timestamps.
 
@@ -123,13 +124,24 @@ Every successful content mutation must (a) bump revisions and `quizzes.updated_a
 | GET | `/sessions/:id/results` | session host or quiz `launch` cap | `SessionResults` |
 | GET | `/sessions/:id/results.csv` | same | CSV (rank, nickname, score, fully correct count, per-question points, then the partial-credit count as the **last** column so the original column positions are unchanged). Escape cells; prefix `'` to values starting with `= + - @` (CSV injection). |
 | GET | `/sessions/:id/qr.svg` | public | SVG QR code of the join URL (`<origin>/join/<pin>`) |
-| GET | `/join/:pin` | public, rate-limited (§8 "Joining and rate limits") | `JoinLookup` (incl. the game's `theme`); 404 if no active session with that PIN; 429 once the caller's IP used its PIN-miss budget (even for a live PIN) |
+| GET | `/join/:pin` | public, rate-limited (§8 "Joining and rate limits") | `JoinLookup` (incl. the game's `theme` and the session host's Christmas `cast`); 404 if no active session with that PIN; 429 once the caller's IP used its PIN-miss budget (even for a live PIN) |
+
+### Christmas cast (`server/cast/routes.ts`, mounted `/api/cast`) — signed in, own cast only
+Two photo-faced chibi characters per **host account** (contract: `shared/cast.ts`), shown in the Christmas theme on the join screen (once the PIN is known) and in the lobby. Stored server-side because players' phones must see them. No path takes a user id: everyone reads and changes only their own cast.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/` | – | `{ cast: CastMemberEditable[] }` both slots (defaults where unset: slot 1 `santa`, slot 2 `elf`, no photos, `DEFAULT_CAST_CROP`, `removeBackground: true`, `updatedAt: null`) |
+| PUT | `/:slot` | multipart, every part optional (not all missing → 400 `empty_update`): `source` photo (PNG/JPEG/WebP by magic bytes, ≤ `MAX_UPLOAD_BYTES`, ≤ 6000 px; GIF/SVG → `unsupported_type`), `head` rendered head (PNG `head_not_png`, square `head_not_square`, 256–1024 px `head_wrong_size`; **required** with a new `source` or a `meta.crop` different from the stored one → `head_required`), `meta` text field JSON `{ name?, costume?, crop?, removeBackground? }` merged over the stored slot (bad JSON / out of `CAST_CROP_LIMITS` / name > `CAST_NAME_MAX` after `cleanLine` → `invalid_meta` with field details). A meta-only update may also be a JSON body of the same shape. | `{ member: CastMemberEditable }` |
+| DELETE | `/:slot` | – | `{ member }` = the slot's defaults |
+
+Slot other than `1`/`2` → 404 (checked with auth and the rate limit **before** the body is buffered); >`MAX_UPLOAD_BYTES` → 413. Files go to media storage under fresh random keys (`/media/<key>`, §4 headers); the row is read + upserted in one transaction, then the replaced files are deleted (new files are removed if the write fails). The `source` is only ever returned to its owner (`sourceUrl`); players and projectors get `CastMemberView` (`slot`, `name`, `costume`, `headUrl`) through `JoinLookup.cast` and `StageView.cast` (host + display; `PlayerView` has none) — only in games with the Christmas theme, the only ones that show the cast: a Classic game sends `DEFAULT_CAST` there (`shownCast()` in `server/game/views.ts`), so its PIN never hands out the host's photo URLs. Each `GameSession` caches its host's cast (loaded at creation / restore); after every save or reset the route calls `GameManager.castChanged(hostId)`, which refreshes that host's in-memory sessions and re-broadcasts the live ones to host + display (`session_state`, event `roster_updated`), so an open lobby updates at once. Cast files are not counted in the media quota (at most 4 files per account, each save replaces).
 
 `GET /api/config` (public, `server/app.ts`) returns `PublicConfig`: `maxUploadBytes`, `signupCodeRequired`, `defaultTheme` (`auto` \| `classic` \| `christmas`, from `DEFAULT_THEME`).
 
 ## 6. Client routes (`client/src/main.tsx` — already wired)
 
-`/` home (PIN entry + host sign-in) · `/login` · `/register` · `/dashboard` · `/quiz/new` · `/quiz/:quizId/edit` · `/quiz/:quizId/share` · `/quiz/:quizId/preview` · `/invite/:token` · `/host/session/:sessionId` · `/join` · `/join/:pin` · `/display/:sessionId` · `/results/:sessionId` · `*`.
+`/` home (PIN entry + host sign-in) · `/login` · `/register` · `/dashboard` · `/quiz/new` · `/quiz/:quizId/edit` · `/quiz/:quizId/share` · `/quiz/:quizId/preview` · `/invite/:token` · `/host/session/:sessionId` · `/cast` (signed in: the Christmas cast editor) · `/join` · `/join/:pin` · `/display/:sessionId` · `/results/:sessionId` · `*`.
 
 Infra already written: `client/src/lib/api.ts` (fetch wrapper, `uploadImage`, `errorMessage`), `client/src/lib/socket.ts` (`connectNamespace`, `emitWithAck`), `client/src/lib/auth.tsx` (`AuthProvider`, `useAuth`, `RequireAuth`, `safeNext`).
 
@@ -212,7 +224,7 @@ Client → server (all with ack):
 | `player:answer` | `AnswerSubmitRequest` | joined player on this socket | `AnswerAck \| SocketError` |
 
 Server → client:
-- `session_state` — `SessionStateMessage` with a **full role-specific view** (`HostView` / `DisplayView` / `PlayerView`) after every transition, roster change (`player_joined`/`roster_updated`), answer count change (`answer_submitted`, host+display only), and on attach/resume. Clients render purely from the latest view and use `serverNow` to estimate clock offset for timers. Player views are built per player (own `myAnswer`, `result` incl. `outcome` / `accuracy` / `correctSelected` / `correctTotal` / `wrongSelected`, `me.rank`, `feedback`). `PublicQuestion.imageDisplay` is the question's image framing from the snapshot (`null` = original look, e.g. snapshots published before image settings existed).
+- `session_state` — `SessionStateMessage` with a **full role-specific view** (`HostView` / `DisplayView` / `PlayerView`) after every transition, roster change (`player_joined`/`roster_updated`), answer count change (`answer_submitted`, host+display only), a change of the host's Christmas cast (`roster_updated`, host+display only, §5), and on attach/resume. Clients render purely from the latest view and use `serverNow` to estimate clock offset for timers. Player views are built per player (own `myAnswer`, `result` incl. `outcome` / `accuracy` / `correctSelected` / `correctTotal` / `wrongSelected`, `me.rank`, `feedback`). `PublicQuestion.imageDisplay` is the question's image framing from the snapshot (`null` = original look, e.g. snapshots published before image settings existed).
 - `kicked` `{ message }`.
 
 Rooms: `game:<sid>:host`, `game:<sid>:display`, `game:<sid>:players`, and per-player `player:<playerId>`. A player reconnecting on a new socket replaces the old binding (`connected` reflects ≥1 live socket). Late joiners are allowed (unless join locked) and start at 0. Players may also rejoin by resuming with their token after refresh (stored in `localStorage` key `rally:player:<sessionId>`, and `rally:lastSession:<pin>` → sessionId).

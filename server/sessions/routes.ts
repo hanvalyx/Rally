@@ -12,6 +12,7 @@ import { HttpError, notFound, parseBody, tooMany } from '../lib/http.ts';
 import { clientIp, createRateLimiter } from '../lib/rateLimit.ts';
 import { getSessionRow, rowTheme, type SessionRow } from '../game/repo.ts';
 import { buildSessionResults, resultsCsv } from '../game/results.ts';
+import { shownCast } from '../game/views.ts';
 import { createSessionSchema, pinSchema } from '../../shared/validation.ts';
 import type { JoinLookup, SessionCreated, SessionListItem } from '../../shared/types.ts';
 
@@ -180,7 +181,16 @@ export function sessionsRouter(ctx: AppContext): Router {
     if (session === 'rate_limited') throw tooMany('Too many attempts — wait a minute and try again');
     if (session === 'not_found') throw notFound('No game is running with that PIN');
     const { joinable, reason } = session.joinability();
-    const lookup: JoinLookup = { theme: session.theme, sessionId: session.id, quizTitle: session.snapshot.title, phase: session.phase, joinable };
+    const lookup: JoinLookup = {
+      theme: session.theme,
+      // The session host's Christmas cast (public fields only; cached on the session, see GameSession.cast).
+      // Classic games never show it, so they send the default cartoon cast instead of the host's photos.
+      cast: shownCast(session.theme, session.cast),
+      sessionId: session.id,
+      quizTitle: session.snapshot.title,
+      phase: session.phase,
+      joinable,
+    };
     if (reason) lookup.reason = reason;
     res.json(lookup);
   });

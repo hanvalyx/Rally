@@ -87,6 +87,9 @@ export function mediaUploadRouter(ctx: AppContext): Router {
   return router;
 }
 
+/** Storage-key prefix for Christmas-cast face images (fits MEDIA_KEY_RE; see server/cast/routes.ts). */
+export const CAST_KEY_PREFIX = 'cast-';
+
 /** Mounted at /media — GET /:key (public; keys are unguessable). */
 export function mediaServeRouter(ctx: AppContext): Router {
   const router = Router();
@@ -101,7 +104,10 @@ export function mediaServeRouter(ctx: AppContext): Router {
     res.setHeader('Content-Type', MIME_BY_EXT[ext]);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Security-Policy', "default-src 'none'");
-    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    // Quiz images never change under a key → cache "forever". Christmas-cast faces are people's photos
+    // the host may replace or reset at any time: keep them out of shared caches and expire them quickly
+    // so a removed face does not linger on players' phones.
+    res.setHeader('Cache-Control', key.startsWith(CAST_KEY_PREFIX) ? 'private, max-age=600' : 'public, max-age=31536000, immutable');
     res.sendFile(filePath, { cacheControl: false, dotfiles: 'deny' }, (err) => {
       if (err && !res.headersSent) next(notFound('Image not found'));
     });

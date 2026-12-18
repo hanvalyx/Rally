@@ -16,6 +16,7 @@ import { createMemoryRouter, RouterProvider } from 'react-router';
 import type { ReactNode } from 'react';
 import { isThemeName } from '../../shared/theme.ts';
 import type { DisplayView, LeaderboardEntry, PlayerFeedback, PlayerResult, PlayerView, PublicQuestion } from '../../shared/types.ts';
+import { DEFAULT_CAST } from '../../shared/cast.ts';
 import { AnswerTile, LeaderboardList } from '../../client/src/game-ui/index.ts';
 import { optionLayout, QuestionStage } from '../../client/src/game-ui/QuestionStage.tsx';
 import { setThemePreference } from '../../client/src/lib/theme.tsx';
@@ -91,6 +92,7 @@ function displayView(extra: Partial<DisplayView>): DisplayView {
   return {
     role: 'display',
     theme: THEME,
+    cast: [...DEFAULT_CAST],
     sessionId: 's1',
     pin: '123456',
     joinUrl: 'http://rally.test/join/123456',

@@ -16,9 +16,12 @@ import { ANSWER_GRACE_MS, LIMITS } from '../../shared/constants.ts';
 import { isTerminal, nextPhase, type GameAction } from '../../shared/machine.ts';
 import { nextStreak, rankPlayers, scoreAnswer } from '../../shared/scoring.ts';
 import { nicknameKey } from '../../shared/validation.ts';
+import { DEFAULT_CAST } from '../../shared/cast.ts';
+import { sameCastViews } from '../cast/repo.ts';
 import type {
   AnswerAck,
   AnswerSubmitRequest,
+  CastMemberView,
   GameEventName,
   GamePhase,
   PlayerJoinOk,
@@ -77,6 +80,8 @@ export interface GameSessionInit {
   pin: string;
   /** Look for everyone in this game (game_sessions.theme), fixed at creation. */
   theme: ThemeName;
+  /** The host's Christmas cast at creation / hydration (default: DEFAULT_CAST). Refreshed via setCast(). */
+  cast?: readonly CastMemberView[];
   snapshotId: string;
   snapshot: QuizSnapshot;
   createdAt: number;
@@ -116,6 +121,11 @@ export class GameSession {
   readonly pin: string;
   /** Look for everyone in this game; copied into every view (StageView.theme / PlayerView.theme). */
   readonly theme: ThemeName;
+  /**
+   * The HOST's Christmas cast (public fields only), cached for StageView.cast / JoinLookup.cast.
+   * Replaced through setCast() when the host edits it (GameManager.castChanged); never mutated in place.
+   */
+  cast: readonly CastMemberView[];
   readonly snapshotId: string;
   /** Shared (read-only) with every other in-memory session of the same snapshot. */
   readonly snapshot: QuizSnapshot;
@@ -147,6 +157,7 @@ export class GameSession {
     this.hostId = init.hostId;
     this.pin = init.pin;
     this.theme = init.theme;
+    this.cast = init.cast ?? DEFAULT_CAST;
     this.snapshotId = init.snapshotId;
     this.snapshot = init.snapshot;
     this.createdAt = init.createdAt;
@@ -226,6 +237,17 @@ export class GameSession {
         emitter.toRoom(rooms.player(p.id), 'session_state', this.message(event, views.player(p)));
       }
     });
+  }
+
+  /**
+   * The host saved or reset their Christmas cast: cache the new one and, while the game is live, push
+   * it to the host + display (a stage-only 'roster_updated' broadcast — players' views carry no cast).
+   * Not activity: editing the cast never keeps an idle game alive.
+   */
+  setCast(cast: readonly CastMemberView[]): void {
+    if (sameCastViews(this.cast, cast)) return;
+    this.cast = cast;
+    if (!this.isTerminal()) this.broadcast('roster_updated', 'stage');
   }
 
   /** Send one role's current view to a single socket (attach / resume). */

@@ -6,11 +6,13 @@
  * PublicOption are built field-by-field so snapshot fields can never leak by accident; during the
  * countdown the question carries its prompt and image (with the image framing) but NO options.
  */
+import { DEFAULT_CAST } from '../../shared/cast.ts';
 import { LEADERBOARD_SIZE, mediaUrl } from '../../shared/constants.ts';
 import { resolveImageDisplay } from '../../shared/imageDisplay.ts';
 import { buildLeaderboard, countSelection } from '../../shared/scoring.ts';
 import { isScored } from '../../shared/validation.ts';
 import type {
+  CastMemberView,
   DisplayView,
   GamePhase,
   HostView,
@@ -33,12 +35,24 @@ export interface ViewSource {
   id: string;
   pin: string;
   theme: ThemeName;
+  /** The session host's Christmas cast (public fields only; host + display views). */
+  cast: readonly CastMemberView[];
   joinUrl: string;
   snapshot: QuizSnapshot;
   state: SessionState;
   players: ReadonlyMap<string, PlayerState>;
   answers: ReadonlyMap<string, AnswerRecord>;
   lastLockedIndex: number;
+}
+
+/**
+ * The cast a game shows (StageView.cast, JoinLookup.cast), public fields only. Only Christmas games
+ * show the cast, so only they carry the host's photo heads: a Classic game sends the default cartoon
+ * cast, and no one with its PIN gets URLs of faces the game never displays. (A session's theme is
+ * fixed at creation, so this never flips mid-game.)
+ */
+export function shownCast(theme: ThemeName, cast: readonly CastMemberView[]): CastMemberView[] {
+  return (theme === 'christmas' ? cast : DEFAULT_CAST).map((m) => ({ slot: m.slot, name: m.name, costume: m.costume, headUrl: m.headUrl }));
 }
 
 const REVEAL_PHASES: readonly GamePhase[] = ['REVEAL', 'LEADERBOARD', 'FINISHED'];
@@ -157,6 +171,7 @@ export function createViewSet(src: ViewSource) {
 
   const stage: StageView = {
     theme: src.theme,
+    cast: shownCast(src.theme, src.cast),
     sessionId: src.id,
     pin: src.pin,
     joinUrl: src.joinUrl,

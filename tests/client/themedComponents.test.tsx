@@ -21,6 +21,7 @@ import type { ReactNode } from 'react';
 import { renderToString } from 'react-dom/server';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import type { HostView, LeaderboardEntry, PublicOption } from '../../shared/types.ts';
+import { DEFAULT_CAST } from '../../shared/cast.ts';
 import {
   AnswerTile,
   CHRISTMAS_OPTION_STYLES,
@@ -397,6 +398,7 @@ function hostView(extra: Partial<HostView> = {}): HostView {
   return {
     role: 'host',
     theme: 'classic',
+    cast: [...DEFAULT_CAST],
     sessionId: 's1',
     pin: '482913',
     joinUrl: 'http://rally.test/join/482913',

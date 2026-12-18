@@ -6,9 +6,15 @@
  * Personal feedback (game-ui/feedback.ts) is shown only after a question: REVEAL (outcome incl.
  * partial credit, points, streak), LEADERBOARD (rank change, chase / lead, encouragement) and
  * FINISHED (one extra line). The question and countdown screens never show it.
+ *
+ * Christmas theme: the lobby ("You're in!") shows the host's two cast characters waving
+ * (game-ui/cast, from the PIN lookup) in place of the check mark. Decorative (aria-hidden); the artwork
+ * loads on demand and settles into its still pose after CAST_MOTION_MS of waiting.
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import type { PlayerView, PublicOption, PublicQuestion } from '../../../../../shared/types.ts';
+import type { CastMemberView, PlayerView, PublicOption, PublicQuestion } from '../../../../../shared/types.ts';
+import { LazyChristmasCast, useCastMotionWindow } from '../../../game-ui/cast/LazyChristmasCast.tsx';
+import { useTheme } from '../../../lib/theme.tsx';
 import {
   CountdownSplash,
   finishedMessage,
@@ -186,6 +192,7 @@ function FeedbackAnnouncer({ text }: { text: string }) {
 export function CenteredMessage({
   icon,
   iconTone = 'flare',
+  art,
   title,
   children,
   actions,
@@ -193,6 +200,8 @@ export function CenteredMessage({
 }: {
   icon?: ReactNode;
   iconTone?: 'flare' | 'good' | 'bad' | 'muted';
+  /** Illustration above the title, shown as is (instead of the round icon badge). */
+  art?: ReactNode;
   title: ReactNode;
   children?: ReactNode;
   actions?: ReactNode;
@@ -206,7 +215,7 @@ export function CenteredMessage({
   }[iconTone];
   return (
     <div className={cx('flex flex-1 flex-col items-center justify-center gap-5 px-6 py-10 text-center', className)}>
-      {icon ? <span className={cx('grid h-24 w-24 place-items-center rounded-full motion-safe:animate-pop-in', tone)}>{icon}</span> : null}
+      {art ?? (icon ? <span className={cx('grid h-24 w-24 place-items-center rounded-full motion-safe:animate-pop-in', tone)}>{icon}</span> : null)}
       <h1 className="type-display font-extrabold text-[2.5rem] leading-none text-white">{title}</h1>
       {children ? <div className="flex max-w-sm flex-col items-center gap-3 text-lg text-stage-200">{children}</div> : null}
       {actions ? <div className="mt-2 flex w-full max-w-sm flex-col gap-3">{actions}</div> : null}
@@ -232,9 +241,17 @@ function SectionLabel({ id, children }: { id: string; children: ReactNode }) {
 // LOBBY
 // ---------------------------------------------------------------------------
 
-export function LobbyScreen({ view }: { view: PlayerView }) {
+export function LobbyScreen({ view, cast }: { view: PlayerView; cast?: readonly CastMemberView[] | null }) {
+  const { theme } = useTheme();
+  const moving = useCastMotionWindow();
+  const art =
+    theme === 'christmas' && cast && cast.length > 0 ? (
+      <div aria-hidden="true" data-cast-layout="lobby-phone" className="pointer-events-none h-[clamp(6.5rem,24dvh,11rem)] w-full max-w-sm">
+        <LazyChristmasCast cast={[...cast]} scene="duo" paused={!moving} className="mx-auto h-full w-auto max-w-full" />
+      </div>
+    ) : undefined;
   return (
-    <CenteredMessage icon={<IconCheck size={52} strokeWidth={3} />} iconTone="good" title="You're in!">
+    <CenteredMessage icon={<IconCheck size={52} strokeWidth={3} />} iconTone="good" art={art} title="You're in!">
       <p>See your name on the big screen?</p>
       <p className="flex max-w-full items-center gap-3 rounded-full bg-stage-800 py-2 pl-2 pr-5 text-2xl font-bold text-white ring-1 ring-white/10">
         <Avatar name={view.me.nickname} id={view.me.playerId} size="md" decorative />

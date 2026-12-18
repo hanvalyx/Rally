@@ -17,6 +17,7 @@ import { renderToString } from 'react-dom/server';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import type { HostView, StageView } from '../../shared/types.ts';
 import type { ThemeName } from '../../shared/theme.ts';
+import { DEFAULT_CAST } from '../../shared/cast.ts';
 import {
   dueSteps,
   eventsAt,
@@ -1569,6 +1570,7 @@ function stageView(phase: StageView['phase'], extra: Partial<HostView> = {}): Ho
   return {
     role: 'host',
     theme: 'classic',
+    cast: [...DEFAULT_CAST],
     sessionId: 's1',
     pin: '482913',
     joinUrl: 'http://rally.test/join/482913',

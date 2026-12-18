@@ -12,6 +12,7 @@ import { renderToString } from 'react-dom/server';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { DEFAULT_IMAGE_DISPLAY, type ImageDisplay } from '../../shared/imageDisplay.ts';
 import type { DisplayView, PlayerFeedback, PlayerView, PublicQuestion } from '../../shared/types.ts';
+import { DEFAULT_CAST } from '../../shared/cast.ts';
 import { CountdownSplash } from '../../client/src/game-ui/index.ts';
 import { setThemePreference } from '../../client/src/lib/theme.tsx';
 import { CountdownScreen } from '../../client/src/pages/game/components/PlayerScreens.tsx';
@@ -185,6 +186,7 @@ function displayView(extra: Partial<DisplayView>): DisplayView {
   return {
     role: 'display',
     theme: 'classic',
+    cast: [...DEFAULT_CAST],
     sessionId: 's1',
     pin: '123456',
     joinUrl: 'http://rally.test/join/123456',

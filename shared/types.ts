@@ -1,5 +1,7 @@
 import type { ThemeName, ThemePreference } from './theme.ts';
 import type { ImageDisplay } from './imageDisplay.ts';
+import type { CastMemberView } from './cast.ts';
+export type { CastMemberView, CastMemberEditable, CastCrop, CastSlot, CastCostume } from './cast.ts';
 export type { ImageDisplay, ImageFrame, ImageFit, StageImageFrame, PhoneImageFrame, StageImageSize, PhoneImageSize } from './imageDisplay.ts';
 export type { ThemeName, ThemePreference } from './theme.ts';
 
@@ -294,6 +296,8 @@ export interface SessionCreated {
 export interface JoinLookup {
   /** The game's theme, so the join page can switch look before the player joins. */
   theme: ThemeName;
+  /** The host's Christmas cast (always both slots; headUrl null = cartoon face). Shown in the Christmas theme. */
+  cast: CastMemberView[];
   sessionId: string;
   quizTitle: string;
   phase: GamePhase;
@@ -362,6 +366,8 @@ export interface RosterPlayer {
 export interface StageView {
   /** The game's theme (chosen by the host at launch). */
   theme: ThemeName;
+  /** The host's Christmas cast for the lobby animation (both slots; live-updated when the host edits it). */
+  cast: CastMemberView[];
   sessionId: string;
   pin: string;
   joinUrl: string;
